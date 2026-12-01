@@ -1,0 +1,557 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Claude Usage Tracker — promo</title>
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+'use strict';
+const { ipcRenderer } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const params = new URLSearchParams(location.search);
+const OUT = params.get('out');
+const SAVE_FRAMES = !!params.get('frames');
+
+const W = 1920, H = 1080, DUR = 53, FPS = 30;
+const cv = document.getElementById('c');
+const g = cv.getContext('2d');
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const prog = (t, a, b) => clamp((t - a) / (b - a));
+const E = {
+  out: (t) => 1 - Math.pow(1 - t, 3),
+  inOut: (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2),
+  back: (t) => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); },
+};
+function rng(seed) { return () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+// ------------------------------------------------------------------ palette (app's "Teal & green")
+const C = {
+  g1: '#4cbf6f', g2: '#179283', g3: '#0e5f74', g4: '#0b4466', frame: '#0f3a4b', side: '#0a2b38',
+  white: '#ffffff', mint: '#7ad991', teal: '#2fc4ad', blue: '#5f8cf5', orange: '#f07c2a', red: '#e0582c', ink: '#1b2c33',
+};
+const TILE = [['#7ad991', '#22a06b'], ['#2fc4ad', '#0b8577'], ['#6c94f7', '#2d4fd4'], ['#22a3a5', '#0b5f6b'], ['#f6a25a', '#e0582c']];
+
+// ------------------------------------------------------------------ drawing helpers
+function rr(x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function grad(x0, y0, x1, y1, stops) { const gr = g.createLinearGradient(x0, y0, x1, y1); stops.forEach(([o, c]) => gr.addColorStop(o, c)); return gr; }
+function text(s, x, y, o = {}) {
+  g.save();
+  g.globalAlpha *= o.alpha ?? 1;
+  g.font = `${o.weight || 800} ${o.size || 48}px Jakarta, "Segoe UI", sans-serif`;
+  g.letterSpacing = (o.ls || 0) + 'px';
+  g.textAlign = o.align || 'left'; g.textBaseline = o.base || 'alphabetic';
+  if (o.shadow !== false) { g.shadowColor = 'rgba(0,0,0,.35)'; g.shadowBlur = o.blur ?? 18; g.shadowOffsetY = o.sy ?? 6; }
+  g.fillStyle = o.color || '#fff';
+  g.fillText(s, x, y);
+  g.restore();
+  return g.measureText ? measure(s, o) : 0;
+}
+function measure(s, o = {}) { g.save(); g.font = `${o.weight || 800} ${o.size || 48}px Jakarta, "Segoe UI", sans-serif`; g.letterSpacing = (o.ls || 0) + 'px'; const w = g.measureText(s).width; g.restore(); return w; }
+// words slide up one after another
+function words(s, x, y, t, t0, o = {}) {
+  const parts = s.split(' ');
+  let total = 0; const widths = parts.map((p) => measure(p + ' ', o));
+  widths.forEach((w) => (total += w));
+  let cx = o.align === 'center' ? x - total / 2 : x;
+  parts.forEach((p, i) => {
+    const k = E.out(prog(t, t0 + i * (o.stagger ?? 0.07), t0 + i * (o.stagger ?? 0.07) + 0.55));
+    const col = o.colorFor ? o.colorFor(p, i) : o.color;
+    text(p, cx, y + (1 - k) * (o.rise ?? 40), { ...o, align: 'left', color: col, alpha: (o.alpha ?? 1) * k });
+    cx += widths[i];
+  });
+}
+// a glossy 3D tile (like the app's top tiles)
+function tile(x, y, w, h, r, c1, c2, alpha = 1) {
+  g.save(); g.globalAlpha *= alpha;
+  g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 40; g.shadowOffsetY = 22;
+  rr(x, y + 7, w, h, r); g.fillStyle = 'rgba(0,0,0,.35)'; g.fill();
+  g.shadowColor = 'transparent';
+  rr(x, y, w, h, r); g.fillStyle = grad(x, y, x + w * 0.6, y + h, [[0, c1], [1, c2]]); g.fill();
+  rr(x, y, w, h * 0.5, [r, r, 0, 0]); g.fillStyle = grad(0, y, 0, y + h * 0.5, [[0, 'rgba(255,255,255,.32)'], [1, 'rgba(255,255,255,0)']]); g.fill();
+  rr(x + 1, y + 1, w - 2, h - 2, r); g.strokeStyle = 'rgba(255,255,255,.25)'; g.lineWidth = 2; g.stroke();
+  g.restore();
+}
+// 3D progress bar
+function bar3d(x, y, w, h, p, c) {
+  rr(x, y, w, h, h / 2); g.fillStyle = grad(0, y, 0, y + h, [[0, 'rgba(0,0,0,.35)'], [0.6, 'rgba(255,255,255,.08)'], [1, 'rgba(255,255,255,.15)']]); g.fill();
+  if (p <= 0) return;
+  const fw = Math.max(h, w * p);
+  rr(x, y, fw, h, h / 2); g.fillStyle = c; g.fill();
+  rr(x, y, fw, h, h / 2); g.fillStyle = grad(0, y, 0, y + h, [[0, 'rgba(255,255,255,.6)'], [0.4, 'rgba(255,255,255,.12)'], [0.55, 'rgba(255,255,255,0)'], [1, 'rgba(0,0,0,.28)']]); g.fill();
+}
+// gauge like the app icon / dials
+function gauge(cx, cy, r, p, o = {}) {
+  const a0 = Math.PI * 0.75, span = Math.PI * 1.5, lw = o.lw || r * 0.2;
+  g.save();
+  g.lineCap = 'round'; g.lineWidth = lw;
+  g.beginPath(); g.arc(cx, cy, r, a0, a0 + span); g.strokeStyle = o.track || 'rgba(255,255,255,.16)'; g.stroke();
+  if (p > 0) {
+    g.shadowColor = o.glow || 'rgba(122,217,145,.7)'; g.shadowBlur = o.glowBlur ?? 30;
+    g.beginPath(); g.arc(cx, cy, r, a0, a0 + span * p); g.strokeStyle = o.color || '#fff'; g.stroke();
+    g.shadowBlur = 0;
+    const ea = a0 + span * p;
+    g.beginPath(); g.arc(cx + r * Math.cos(ea), cy + r * Math.sin(ea), lw * 0.62, 0, Math.PI * 2); g.fillStyle = '#fff'; g.fill();
+  }
+  if (o.ticks) {
+    for (let i = 0; i <= 20; i++) {
+      const a = a0 + (span * i) / 20, r1 = r + lw * 0.9, r2 = r + lw * (i % 5 ? 1.25 : 1.6);
+      g.beginPath(); g.moveTo(cx + r1 * Math.cos(a), cy + r1 * Math.sin(a)); g.lineTo(cx + r2 * Math.cos(a), cy + r2 * Math.sin(a));
+      g.strokeStyle = i % 5 ? 'rgba(255,255,255,.35)' : 'rgba(255,255,255,.8)'; g.lineWidth = i % 5 ? 2 : 3.5; g.lineCap = 'butt'; g.stroke();
+    }
+  }
+  g.restore();
+}
+// a screenshot on a slab with a fake perspective tilt
+function shotCard(img, cx, cy, w, o = {}) {
+  if (!img) return;
+  const h = o.crop ? (w * o.crop[3]) / o.crop[2] : (w * img.height) / img.width;
+  g.save();
+  g.globalAlpha *= o.alpha ?? 1;
+  g.translate(cx, cy);
+  const sk = o.skew || 0;
+  g.transform(1, sk * 0.35, -sk * 0.08, 1, 0, 0);
+  g.scale(o.scale || 1, o.scale || 1);
+  g.shadowColor = 'rgba(0,0,0,.5)'; g.shadowBlur = 36; g.shadowOffsetY = 28;
+  rr(-w / 2, -h / 2 + 10, w, h, 22); g.fillStyle = 'rgba(0,0,0,.5)'; g.fill();
+  g.shadowColor = 'transparent';
+  rr(-w / 2, -h / 2, w, h, 22); g.save(); g.clip();
+  if (o.crop) { const [sx, sy, sw, sh] = o.crop; g.drawImage(img, sx, sy, sw, sh, -w / 2, -h / 2, w, h); }
+  else g.drawImage(img, -w / 2, -h / 2, w, h);
+  g.fillStyle = grad(0, -h / 2, 0, h / 2, [[0, 'rgba(255,255,255,.10)'], [0.3, 'rgba(255,255,255,0)']]); g.fillRect(-w / 2, -h / 2, w, h);
+  g.restore();
+  rr(-w / 2, -h / 2, w, h, 22); g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 2; g.stroke();
+  g.restore();
+  return h;
+}
+// floating label with a dot and a leader line
+function callout(label, px, py, lx, ly, t, t0, color = C.orange) {
+  const k = E.back(prog(t, t0, t0 + 0.45)), a = prog(t, t0, t0 + 0.25);
+  if (a <= 0) return;
+  g.save(); g.globalAlpha *= a;
+  const pulse = 1 + 0.25 * Math.sin((t - t0) * 6);
+  g.beginPath(); g.arc(px, py, 10 * pulse, 0, Math.PI * 2); g.fillStyle = color; g.shadowColor = color; g.shadowBlur = 20; g.fill();
+  g.beginPath(); g.arc(px, py, 22 * pulse, 0, Math.PI * 2); g.strokeStyle = color; g.lineWidth = 3; g.globalAlpha *= 0.5; g.stroke(); g.globalAlpha /= 0.5;
+  g.shadowBlur = 0;
+  const lk = E.out(prog(t, t0, t0 + 0.5));
+  g.beginPath(); g.moveTo(px, py); g.lineTo(lerp(px, lx, lk), lerp(py, ly, lk)); g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 3; g.stroke();
+  const fs2 = 30, tw = measure(label, { size: fs2, weight: 800 }) + 48, th = 62;
+  g.translate(lx, ly); g.scale(k, k);
+  tile(-tw / 2, -th / 2, tw, th, 31, '#ffffff', '#e6f3f1');
+  text(label, 0, 11, { size: fs2, weight: 800, color: C.ink, align: 'center', shadow: false });
+  g.restore();
+}
+function heading(t, t0, title, sub, y = 150) {
+  words(title, 120, y, t, t0, { size: 66, weight: 800, rise: 50 });
+  if (sub) text(sub, 122, y + 62, { size: 30, weight: 600, color: 'rgba(255,255,255,.85)', alpha: E.out(prog(t, t0 + 0.45, t0 + 1.0)), blur: 10, sy: 3 });
+}
+
+// ------------------------------------------------------------------ background
+const R = rng(7);
+const dots = Array.from({ length: 70 }, () => ({ x: R() * W, y: R() * H, r: 1 + R() * 3, s: 8 + R() * 26, a: 0.15 + R() * 0.35 }));
+// the soft background is drawn small and scaled up (it is blurry anyway) — keeps recording at full frame rate
+const bgc = document.createElement('canvas'); bgc.width = 480; bgc.height = 270; const bg = bgc.getContext('2d');
+function background(t, dark) {
+  const k = 480 / W;
+  bg.setTransform(k, 0, 0, k, 0, 0);
+  bg.fillStyle = (() => { const gr = bg.createLinearGradient(0, 0, W, H); [[0, C.g1], [0.38, C.g2], [0.7, C.g3], [1, C.g4]].forEach(([o, c]) => gr.addColorStop(o, c)); return gr; })();
+  bg.fillRect(0, 0, W, H);
+  const blob = (x, y, r, c) => { const gr = bg.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, c); gr.addColorStop(1, 'rgba(0,0,0,0)'); bg.fillStyle = gr; bg.fillRect(0, 0, W, H); };
+  blob(300 + 160 * Math.sin(t * 0.3), 220 + 80 * Math.cos(t * 0.4), 700, 'rgba(122,217,145,.35)');
+  blob(1600 + 140 * Math.cos(t * 0.25), 860 + 90 * Math.sin(t * 0.35), 800, 'rgba(47,111,214,.35)');
+  blob(1100 + 200 * Math.sin(t * 0.2), 300, 600, 'rgba(240,124,42,.12)');
+  bg.fillStyle = `rgba(8,30,40,${dark})`; bg.fillRect(0, 0, W, H);
+  const v = bg.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, H * 0.95); v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.45)');
+  bg.fillStyle = v; bg.fillRect(0, 0, W, H);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(bgc, 0, 0, W, H);
+  for (const d of dots) {
+    const y = (d.y - t * d.s) % H, yy = y < 0 ? y + H : y;
+    g.beginPath(); g.arc(d.x + Math.sin(t * 0.5 + d.x) * 10, yy, d.r, 0, Math.PI * 2); g.fillStyle = `rgba(255,255,255,${d.a})`; g.fill();
+  }
+}
+
+// ------------------------------------------------------------------ scenes
+const IMG = {};
+const S = [
+  { a: 0, b: 5.2, draw: intro },
+  { a: 5.2, b: 11.5, draw: problem },
+  { a: 11.5, b: 18.5, draw: dashboard },
+  { a: 18.5, b: 24.5, draw: weekly },
+  { a: 24.5, b: 30.5, draw: timeline },
+  { a: 30.5, b: 37, draw: joinFlow },
+  { a: 37, b: 42.5, draw: alwaysOn },
+  { a: 42.5, b: 47, draw: privacy },
+  { a: 47, b: 53, draw: outro },
+];
+const CUTS = S.slice(1).map((s) => s.a);
+
+function intro(t) {
+  const p = E.inOut(prog(t, 0.3, 1.8));
+  const sc = lerp(0.6, 1, E.back(prog(t, 0.1, 0.9)));
+  g.save(); g.translate(W / 2, 430); g.scale(sc, sc);
+  tile(-130, -130, 260, 260, 64, '#c4213f', '#7a0c26', prog(t, 0.05, 0.4));
+  gauge(0, 14, 74, p, { lw: 24, color: '#fff', track: 'rgba(0,0,0,.25)', glow: 'rgba(255,255,255,.6)' });
+  if (p > 0.95) { g.beginPath(); g.arc(0, 14, 18 * E.back(prog(t, 1.75, 2.1)), 0, Math.PI * 2); g.fillStyle = '#a4b252'; g.fill(); }
+  g.restore();
+  words('Claude Usage Tracker', W / 2, 700, t, 1.5, { size: 104, align: 'center', rise: 60, stagger: 0.12 });
+  text("Know who uses your team's Claude plan", W / 2, 790, { size: 40, weight: 600, align: 'center', color: 'rgba(255,255,255,.9)', alpha: E.out(prog(t, 2.3, 2.9)) });
+  text('BY WIXPA PRODUCTS', W / 2, 870, { size: 26, weight: 800, ls: 6, align: 'center', color: C.mint, alpha: E.out(prog(t, 2.9, 3.4)) });
+}
+
+function problem(t) {
+  const lines = [['One Claude plan.', 0.2], ['A whole team using it.', 0.85], ['Weekly limit gone by Thursday.', 1.5]];
+  const out = prog(t, 3.9, 4.3);
+  lines.forEach(([s, d], i) => words(s, 120, 340 + i * 110, t, d, { size: 64, alpha: 1 - out, colorFor: (w) => (i === 2 && /gone|by|Thursday/.test(w) ? C.orange : '#fff') }));
+  const fill = E.inOut(prog(t, 0.5, 3.6));
+  const col = fill < 0.6 ? '#7ad991' : fill < 0.85 ? '#f6a25a' : '#ff5a3c';
+  g.save(); g.globalAlpha = 1 - out;
+  tile(1300, 230, 500, 500, 60, '#ffffff', '#e8f1f1');
+  gauge(1550, 500, 160, fill, { lw: 42, color: col, track: 'rgba(15,58,75,.12)', glow: col, ticks: true });
+  text(Math.round(fill * 100) + '%', 1550, 525, { size: 84, color: C.ink, align: 'center', shadow: false });
+  text('WEEKLY LIMIT', 1550, 590, { size: 26, weight: 800, ls: 4, color: '#6f8288', align: 'center', shadow: false });
+  g.restore();
+  const q = E.back(prog(t, 4.2, 4.8));
+  if (q > 0) {
+    g.save(); g.translate(W / 2, H / 2 + 30); g.scale(q, q);
+    text('Who used it?', 0, 30, { size: 150, align: 'center', blur: 40, sy: 14 });
+    g.restore();
+    const r2 = rng(3);
+    for (let i = 0; i < 9; i++) {
+      const k = E.back(prog(t, 4.4 + i * 0.08, 4.9 + i * 0.08));
+      const x = 260 + r2() * 1400, y = 180 + r2() * 720, s = 40 + r2() * 70;
+      text('?', x, y, { size: s * k, align: 'center', color: i % 2 ? C.orange : C.mint, alpha: 0.7 * k });
+    }
+  }
+}
+
+// where a point of a screenshot lands on the canvas
+function at(img, cx, cy, w) { const f = w / img.width, h = img.height * f; return (x, y) => [cx - w / 2 + x * f, cy - h / 2 + y * f]; }
+
+function dashboard(t) {
+  heading(t, 0.1, 'Meet Claude Usage Tracker', 'One live dashboard for the whole team — updates every 10 seconds');
+  const k = E.out(prog(t, 0.4, 1.6));
+  const w = 1380, cx = 1050, cy = 660;
+  shotCard(IMG.overview, lerp(W + 700, cx, k), cy, w, { skew: lerp(0.5, 0.04, k), scale: lerp(0.9, 1, k) + 0.012 * prog(t, 1.6, 7) });
+  const P = at(IMG.overview, cx, cy, w);
+  callout('Limit used, live', ...P(385, 235), 250, 330, t, 2.0);
+  callout('Weekly limit dials', ...P(378, 412), 230, 560, t, 2.8, C.mint);
+  callout('Who used what, by day', ...P(640, 790), 300, 1000, t, 3.6, C.blue);
+}
+
+function weekly(t) {
+  heading(t, 0.1, 'Exactly who used the weekly limit', "Per account · per person · plus what isn't tracked");
+  const k = E.out(prog(t, 0.3, 1.3));
+  const w = 1500, cx = 1000, cy = 650;
+  shotCard(IMG.plan, cx, lerp(1500, cy, k), w, { scale: 1 + 0.03 * prog(t, 1.3, 6) });
+  const P = at(IMG.plan, cx, cy, w);
+  callout("Each person's share", ...P(1440, 228), 1600, 205, t, 1.9);
+  callout('Untracked use shown separately', ...P(1000, 625), 640, 1010, t, 2.9, C.mint);
+  callout('Live donut per account', ...P(330, 190), 260, 400, t, 3.7, C.blue);
+}
+
+function timeline(t) {
+  heading(t, 0.1, 'Every prompt. Every model. Every minute.', 'Night and weekend use is flagged automatically');
+  const k = E.out(prog(t, 0.3, 1.3));
+  const w = 1420, cx = 1010, cy = 655;
+  shotCard(IMG.timeline2, cx, cy, w, { alpha: k, scale: lerp(0.86, 1, k) + 0.02 * prog(t, 1.3, 6), skew: lerp(-0.3, 0, k) });
+  const P = at(IMG.timeline2, cx, cy, w);
+  callout('Time of each prompt', ...P(285, 380), 230, 470, t, 1.9);
+  callout('Off-hours flagged', ...P(485, 380), 1560, 290, t, 2.7, C.red);
+  callout('Model & tokens per reply', ...P(840, 487), 1540, 1010, t, 3.5, C.mint);
+}
+
+function joinFlow(t) {
+  heading(t, 0.1, 'Employees join with just their name', 'No tokens to send around — you approve every laptop', 140);
+  const steps = [
+    { img: IMG.join, crop: [262, 135, 498, 465], label: '1  Type your name', c: TILE[1], w: 420 },
+    { img: IMG.team, crop: [292, 108, 1202, 278], label: '2  You approve', c: TILE[2], w: 560 },
+    { img: IMG.employee, crop: [194, 98, 1140, 262], label: '3  Connected', c: TILE[0], w: 560 },
+  ];
+  steps.forEach((s, i) => {
+    const t0 = 0.6 + i * 0.9, k = E.back(prog(t, t0, t0 + 0.6)), a = prog(t, t0, t0 + 0.3);
+    const cx = 340 + i * 620, cy = 560;
+    g.save(); g.globalAlpha = a; g.translate(cx, cy); g.scale(k, k);
+    const w = s.w;
+    shotCard(s.img, 0, 0, w, { crop: s.crop });
+    tile(-200, 250, 400, 84, 42, s.c[0], s.c[1]);
+    text(s.label, 0, 305, { size: 34, align: 'center' });
+    g.restore();
+    if (i < 2) {
+      const ak = E.out(prog(t, t0 + 0.6, t0 + 1.1));
+      if (ak > 0) {
+        const x1 = cx + 282, x2 = lerp(x1, cx + 338, ak), y = 560;
+        g.save(); g.strokeStyle = '#fff'; g.lineWidth = 8; g.lineCap = 'round'; g.shadowColor = 'rgba(0,0,0,.4)'; g.shadowBlur = 12;
+        g.beginPath(); g.moveTo(x1, y); g.lineTo(x2, y); g.stroke();
+        g.beginPath(); g.moveTo(x2 - 18, y - 18); g.lineTo(x2, y); g.lineTo(x2 - 18, y + 18); g.stroke(); g.restore();
+      }
+    }
+  });
+}
+
+function platformIcon(kind, x, y, s) {
+  g.save(); g.translate(x, y); g.fillStyle = '#fff'; g.strokeStyle = '#fff'; g.lineWidth = s * 0.08; g.lineJoin = 'round'; g.lineCap = 'round';
+  if (kind === 'win') { const q = s * 0.46, gap = s * 0.06; for (const [dx, dy] of [[-1, -1], [0, -1], [-1, 0], [0, 0]]) { rr(dx * (q + gap) + gap / 2, dy * (q + gap) + gap / 2, q, q, 4); g.fill(); } }
+  if (kind === 'mac') { rr(-s * 0.48, -s * 0.38, s * 0.96, s * 0.62, s * 0.06); g.stroke(); rr(-s * 0.6, s * 0.3, s * 1.2, s * 0.1, s * 0.05); g.fill(); }
+  if (kind === 'linux') { rr(-s * 0.5, -s * 0.42, s, s * 0.84, s * 0.1); g.stroke(); g.beginPath(); g.moveTo(-s * 0.3, -s * 0.12); g.lineTo(-s * 0.1, s * 0.02); g.lineTo(-s * 0.3, s * 0.16); g.stroke(); g.beginPath(); g.moveTo(0, s * 0.18); g.lineTo(s * 0.28, s * 0.18); g.stroke(); }
+  g.restore();
+}
+function alwaysOn(t) {
+  heading(t, 0.1, 'Always on. On every laptop.', 'Starts by itself · comes back if closed · syncs the moment it is online');
+  const items = [['win', 'Windows', '10 · 11'], ['mac', 'macOS', '13 Ventura and newer'], ['linux', 'Linux', 'Ubuntu · Debian · more']];
+  items.forEach(([k, name, sub], i) => {
+    const t0 = 0.7 + i * 0.35, kk = E.back(prog(t, t0, t0 + 0.6)), a = prog(t, t0, t0 + 0.3);
+    const cx = 480 + i * 480, cy = 620 + Math.sin(t * 1.6 + i) * 8;
+    g.save(); g.globalAlpha = a; g.translate(cx, cy); g.scale(kk, kk);
+    const c = TILE[[2, 3, 0][i]];
+    tile(-190, -200, 380, 400, 48, c[0], c[1]);
+    platformIcon(k, 0, -60, 130);
+    text(name, 0, 95, { size: 54, align: 'center' });
+    text(sub, 0, 145, { size: 26, weight: 600, align: 'center', color: 'rgba(255,255,255,.9)' });
+    g.restore();
+  });
+  const bk = E.out(prog(t, 2.2, 3.2));
+  g.save(); g.globalAlpha = prog(t, 2.2, 2.6);
+  tile(560, 900, 800, 70, 35, '#ffffff', '#e6f3f1');
+  bar3d(600, 925, 560, 22, bk, C.teal);
+  text(bk >= 1 ? 'Synced' : 'Syncing…', 1300, 947, { size: 28, color: C.ink, align: 'right', shadow: false });
+  g.restore();
+}
+
+function shield(x, y, s, k) {
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.beginPath(); g.moveTo(0, -s); g.bezierCurveTo(s * 0.55, -s * 0.78, s * 0.85, -s * 0.72, s * 0.85, -s * 0.72);
+  g.lineTo(s * 0.85, -s * 0.1); g.bezierCurveTo(s * 0.85, s * 0.5, s * 0.4, s * 0.85, 0, s); g.bezierCurveTo(-s * 0.4, s * 0.85, -s * 0.85, s * 0.5, -s * 0.85, -s * 0.1);
+  g.lineTo(-s * 0.85, -s * 0.72); g.bezierCurveTo(-s * 0.85, -s * 0.72, -s * 0.55, -s * 0.78, 0, -s); g.closePath();
+  g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 50; g.shadowOffsetY = 24;
+  g.fillStyle = grad(-s, -s, s, s, [[0, '#7ad991'], [1, '#0b8577']]); g.fill();
+  g.shadowColor = 'transparent';
+  g.fillStyle = grad(0, -s, 0, 0, [[0, 'rgba(255,255,255,.35)'], [1, 'rgba(255,255,255,0)']]); g.fill();
+  g.lineWidth = s * 0.14; g.strokeStyle = '#fff'; g.lineCap = 'round'; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(-s * 0.36, s * 0.02); g.lineTo(-s * 0.08, s * 0.3); g.lineTo(s * 0.4, -s * 0.24); g.stroke();
+  g.restore();
+}
+function privacy(t) {
+  shield(560, 540, 190, E.back(prog(t, 0.2, 0.9)));
+  words('Private by design', 860, 420, t, 0.5, { size: 84 });
+  words('No chat content. No chat names.', 864, 540, t, 1.1, { size: 46, weight: 700, color: C.mint });
+  words('Only times, models and token counts.', 864, 620, t, 1.6, { size: 46, weight: 700 });
+  words('Encrypted keys · your own database', 864, 720, t, 2.2, { size: 32, weight: 600, color: 'rgba(255,255,255,.85)' });
+}
+
+function outro(t) {
+  const sc = E.back(prog(t, 0.1, 0.8));
+  g.save(); g.translate(W / 2, 360); g.scale(sc, sc);
+  tile(-110, -110, 220, 220, 54, '#c4213f', '#7a0c26');
+  gauge(0, 12, 62, E.inOut(prog(t, 0.3, 1.3)), { lw: 20, color: '#fff', track: 'rgba(0,0,0,.25)', glow: 'rgba(255,255,255,.6)' });
+  g.beginPath(); g.arc(0, 12, 15 * E.back(prog(t, 1.2, 1.5)), 0, Math.PI * 2); g.fillStyle = '#a4b252'; g.fill();
+  g.restore();
+  words('Claude Usage Tracker', W / 2, 600, t, 0.6, { size: 96, align: 'center', stagger: 0.1 });
+  text('Know who uses your Claude plan.', W / 2, 680, { size: 42, weight: 600, align: 'center', alpha: E.out(prog(t, 1.2, 1.8)) });
+  text('Windows  ·  macOS  ·  Linux', W / 2, 760, { size: 32, weight: 700, align: 'center', ls: 2, color: C.mint, alpha: E.out(prog(t, 1.6, 2.2)) });
+  const k = E.back(prog(t, 2.1, 2.7));
+  g.save(); g.translate(W / 2, 880); g.scale(k, k);
+  tile(-230, -42, 460, 84, 42, '#ffffff', '#e6f3f1');
+  text('WIXPA PRODUCTS', 0, 12, { size: 32, weight: 800, ls: 5, color: C.ink, align: 'center', shadow: false });
+  g.restore();
+}
+
+function draw(t) {
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  const s = S.find((x) => t >= x.a && t < x.b) || S[S.length - 1];
+  const lt = t - s.a, len = s.b - s.a;
+  background(t, s === S[0] || s === S[S.length - 1] ? 0.35 : 0.12);
+  const fadeIn = s === S[0] ? E.out(prog(lt, 0, 0.6)) : E.out(prog(lt, 0, 0.45));
+  const fadeOut = s === S[S.length - 1] ? 1 - prog(lt, len - 0.9, len) : 1 - prog(lt, len - 0.35, len);
+  g.save();
+  g.globalAlpha = clamp(Math.min(fadeIn, fadeOut));
+  // scenes slide in a little as they appear
+  g.translate((1 - fadeIn) * 60, 0);
+  s.draw(lt, len);
+  g.restore();
+  if (s === S[S.length - 1]) { g.fillStyle = `rgba(0,0,0,${prog(lt, len - 0.8, len)})`; g.fillRect(0, 0, W, H); }
+  if (s === S[0]) { g.fillStyle = `rgba(0,0,0,${1 - prog(lt, 0, 0.7)})`; g.fillRect(0, 0, W, H); }
+}
+
+// ------------------------------------------------------------------ music + sound effects (rendered offline)
+async function makeMusic() {
+  const SR = 48000;
+  const ac = new OfflineAudioContext(2, Math.ceil(SR * (DUR + 0.5)), SR);
+  const master = ac.createGain(); master.gain.value = 0.72;
+  const comp = ac.createDynamicsCompressor(); comp.threshold.value = -16; comp.ratio.value = 4; comp.attack.value = 0.005; comp.release.value = 0.2;
+  master.connect(comp); comp.connect(ac.destination);
+  const fadeEnv = ac.createGain(); fadeEnv.connect(master);
+  fadeEnv.gain.setValueAtTime(0, 0); fadeEnv.gain.linearRampToValueAtTime(1, 1.2);
+  fadeEnv.gain.setValueAtTime(1, DUR - 2.2); fadeEnv.gain.linearRampToValueAtTime(0, DUR - 0.1);
+  // echo bus
+  const dl = ac.createDelay(1); dl.delayTime.value = 0.45; const fb = ac.createGain(); fb.gain.value = 0.32; const wet = ac.createGain(); wet.gain.value = 0.35;
+  const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3000;
+  dl.connect(lp); lp.connect(fb); fb.connect(dl); lp.connect(wet); wet.connect(fadeEnv);
+
+  const BEAT = 60 / 100;               // 100 BPM
+  const BAR = BEAT * 4;
+  const hz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+  // A minor · F · C · G
+  const chords = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];
+  const roots = [45, 41, 48, 43];
+  const noise = (() => { const b = ac.createBuffer(1, SR * 2, SR); const d = b.getChannelData(0); const r = rng(11); for (let i = 0; i < d.length; i++) d[i] = r() * 2 - 1; return b; })();
+
+  function pad(t, len, notes, vol) {
+    for (const n of notes) for (const det of [-7, 7]) {
+      const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = hz(n + 12); o.detune.value = det;
+      const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(700, t); f.frequency.linearRampToValueAtTime(1600, t + len * 0.6); f.Q.value = 0.7;
+      const e = ac.createGain(); e.gain.setValueAtTime(0, t); e.gain.linearRampToValueAtTime(vol, t + 0.5); e.gain.setValueAtTime(vol, t + len - 0.4); e.gain.linearRampToValueAtTime(0, t + len + 0.3);
+      o.connect(f); f.connect(e); e.connect(fadeEnv); e.connect(dl); o.start(t); o.stop(t + len + 0.4);
+    }
+  }
+  function bass(t, n, len, vol) {
+    const o = ac.createOscillator(); o.type = 'triangle'; o.frequency.value = hz(n);
+    const e = ac.createGain(); e.gain.setValueAtTime(0, t); e.gain.linearRampToValueAtTime(vol, t + 0.01); e.gain.exponentialRampToValueAtTime(0.001, t + len);
+    o.connect(e); e.connect(fadeEnv); o.start(t); o.stop(t + len + 0.05);
+  }
+  function kick(t, vol = 0.9) {
+    const o = ac.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.14);
+    const e = ac.createGain(); e.gain.setValueAtTime(vol, t); e.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+    o.connect(e); e.connect(fadeEnv); o.start(t); o.stop(t + 0.4);
+  }
+  function hat(t, vol = 0.08) {
+    const s = ac.createBufferSource(); s.buffer = noise; const f = ac.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 8000;
+    const e = ac.createGain(); e.gain.setValueAtTime(vol, t); e.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+    s.connect(f); f.connect(e); e.connect(fadeEnv); s.start(t, Math.random()); s.stop(t + 0.08);
+  }
+  function clap(t, vol = 0.18) {
+    const s = ac.createBufferSource(); s.buffer = noise; const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1500; f.Q.value = 0.8;
+    const e = ac.createGain(); e.gain.setValueAtTime(vol, t); e.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    s.connect(f); f.connect(e); e.connect(fadeEnv); e.connect(dl); s.start(t, 0.3); s.stop(t + 0.2);
+  }
+  function pluck(t, n, vol = 0.07) {
+    const o = ac.createOscillator(); o.type = 'triangle'; o.frequency.value = hz(n + 24);
+    const e = ac.createGain(); e.gain.setValueAtTime(vol, t); e.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+    o.connect(e); e.connect(fadeEnv); e.connect(dl); o.start(t); o.stop(t + 0.32);
+  }
+  function whoosh(t, vol = 0.35) {
+    const s = ac.createBufferSource(); s.buffer = noise; const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 1.2;
+    f.frequency.setValueAtTime(300, t - 0.45); f.frequency.exponentialRampToValueAtTime(5000, t + 0.15);
+    const e = ac.createGain(); e.gain.setValueAtTime(0.001, t - 0.45); e.gain.exponentialRampToValueAtTime(vol, t); e.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+    s.connect(f); f.connect(e); e.connect(master); s.start(t - 0.45, 0.1); s.stop(t + 0.4);
+  }
+  function pop(t, f0 = 880, vol = 0.12) {
+    const o = ac.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f0 * 1.8, t + 0.06);
+    const e = ac.createGain(); e.gain.setValueAtTime(vol, t); e.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+    o.connect(e); e.connect(master); o.start(t); o.stop(t + 0.18);
+  }
+  function boom(t, vol = 0.9) {
+    const o = ac.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(90, t); o.frequency.exponentialRampToValueAtTime(30, t + 1.2);
+    const e = ac.createGain(); e.gain.setValueAtTime(vol, t); e.gain.exponentialRampToValueAtTime(0.001, t + 1.6);
+    o.connect(e); e.connect(master); o.start(t); o.stop(t + 1.7);
+  }
+  function riser(t0, t1, vol = 0.25) {
+    const s = ac.createBufferSource(); s.buffer = noise; s.loop = true; const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 2;
+    f.frequency.setValueAtTime(400, t0); f.frequency.exponentialRampToValueAtTime(7000, t1);
+    const e = ac.createGain(); e.gain.setValueAtTime(0.001, t0); e.gain.exponentialRampToValueAtTime(vol, t1); e.gain.linearRampToValueAtTime(0, t1 + 0.05);
+    s.connect(f); f.connect(e); e.connect(master); s.start(t0); s.stop(t1 + 0.1);
+  }
+
+  const bars = Math.ceil(DUR / BAR);
+  for (let b = 0; b < bars; b++) {
+    const t = b * BAR, ch = b % 4;
+    pad(t, BAR, chords[ch], b < 2 ? 0.02 : 0.028);
+    const drums = t >= 5 && t < DUR - 4;
+    for (let i = 0; i < 8; i++) {
+      const tt = t + i * BEAT / 2;
+      if (t >= 2.4) bass(tt, roots[ch] + (i % 4 === 3 ? 12 : 0), BEAT / 2 * 0.9, i % 2 ? 0.12 : 0.18);
+      if (drums && i % 2 === 0) kick(tt);
+      if (drums && i % 4 === 2) clap(tt);
+      if (drums && i % 2 === 1) hat(tt);
+      if (t >= 11.5 && t < DUR - 6) for (let j = 0; j < 2; j++) pluck(tt + j * BEAT / 4, chords[ch][(i * 2 + j) % 3] + ((i + j) % 4 === 3 ? 12 : 0));
+    }
+  }
+  // scene transitions and accents
+  for (const c of CUTS) whoosh(c);
+  boom(5.2, 0.7); boom(47, 0.9);
+  riser(44.5, 47, 0.2);
+  pop(0.4, 520, 0.2); pop(1.6, 660, 0.12); pop(9.4, 300, 0.2);
+  for (const [s, offs] of [[11.5, [2.0, 2.8, 3.6]], [18.5, [1.9, 2.9]], [24.5, [1.9, 2.7, 3.5]], [30.5, [0.6, 1.5, 2.4]], [37, [0.7, 1.05, 1.4]], [47, [2.1]]]) offs.forEach((o, i) => pop(s + o, 700 + i * 120));
+  return ac.startRendering();
+}
+
+// ------------------------------------------------------------------ run
+function loadImg(name) { return new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = 'shots/' + name + '.png'; }); }
+async function main() {
+  const ff = new FontFace('Jakarta', 'url(../../src/renderer/fonts/plus-jakarta-sans-latin-wght-normal.woff2)', { weight: '200 800' });
+  document.fonts.add(await ff.load());
+  for (const n of ['overview', 'plan', 'timeline2', 'team', 'employee', 'join', 'pending']) IMG[n] = await loadImg(n);
+  console.log('images', Object.entries(IMG).map(([k, v]) => k + ':' + (v ? v.width : 'missing')).join(' '));
+  if (params.get('preview')) {
+    const dir = path.join(OUT, 'video-check'); fs.mkdirSync(dir, { recursive: true });
+    const times = params.get('preview').split(',').map(Number);
+    for (const t of times) { draw(t); fs.writeFileSync(path.join(dir, `p${String(t).replace('.', '_')}.png`), Buffer.from(cv.toDataURL('image/png').split(',')[1], 'base64')); }
+    ipcRenderer.send('video-done', { preview: times.length });
+    return;
+  }
+  const music = await makeMusic();
+  console.log('music rendered', music.duration.toFixed(1) + 's');
+
+  const ac = new AudioContext({ sampleRate: 48000 });
+  await ac.resume();
+  const dest = ac.createMediaStreamDestination();
+  const src = ac.createBufferSource(); src.buffer = music; src.connect(dest);
+  const vtrack = cv.captureStream(FPS).getVideoTracks()[0];
+  const stream = new MediaStream([vtrack, ...dest.stream.getAudioTracks()]);
+  const types = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1.4d0028,mp4a.40.2', 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'];
+  const mime = types.find((x) => MediaRecorder.isTypeSupported(x));
+  console.log('recording as', mime);
+  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 14_000_000, audioBitsPerSecond: 192_000 });
+  const chunks = [];
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const stopped = new Promise((r) => (rec.onstop = r));
+
+  draw(0);
+  rec.start(1000);
+  const t0 = ac.currentTime + 0.25;
+  src.start(t0);
+  let usePerf = false, p0 = 0, lastAc = ac.currentTime, lastCheck = performance.now();
+  await new Promise((resolve) => {
+    function frame() {
+      let t;
+      if (!usePerf && performance.now() - lastCheck > 1500 && ac.currentTime === lastAc) { usePerf = true; p0 = performance.now(); console.log('audio clock stalled, using wall clock'); }
+      if (performance.now() - lastCheck > 1500) { lastCheck = performance.now(); lastAc = ac.currentTime; }
+      t = usePerf ? (performance.now() - p0) / 1000 : ac.currentTime - t0;
+      draw(clamp(t, 0, DUR));
+      if (t >= DUR + 0.3) return resolve();
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  });
+  rec.stop();
+  await stopped;
+  const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
+  const blob = new Blob(chunks, { type: mime });
+  const file = path.join(OUT, 'Claude-Usage-Tracker-promo.' + ext);
+  fs.writeFileSync(file, Buffer.from(await blob.arrayBuffer()));
+
+  // read it back: real duration and size
+  const meta = await new Promise((res) => {
+    const v = document.createElement('video'); v.preload = 'metadata'; v.muted = true;
+    v.onloadedmetadata = () => res({ duration: v.duration, w: v.videoWidth, h: v.videoHeight });
+    v.onerror = () => res({ error: String(v.error && v.error.message) });
+    v.src = 'file:///' + file.replace(/\\/g, '/');
+  });
+
+  if (SAVE_FRAMES) {
+    const dir = path.join(OUT, 'video-check'); fs.mkdirSync(dir, { recursive: true });
+    for (const t of [2.5, 7.5, 10.2, 15, 21.5, 28, 34.5, 40.5, 45.5, 50]) {
+      draw(t);
+      fs.writeFileSync(path.join(dir, `t${String(t).replace('.', '_')}.png`), Buffer.from(cv.toDataURL('image/png').split(',')[1], 'base64'));
+    }
+  }
+  ipcRenderer.send('video-done', { file, mime, bytes: blob.size, ...meta });
+}
+main().catch((e) => ipcRenderer.send('video-error', String(e && e.stack || e)));
+</script>
+</body>
+</html>

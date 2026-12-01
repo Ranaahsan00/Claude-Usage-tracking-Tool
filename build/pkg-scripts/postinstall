@@ -1,0 +1,39 @@
+#!/bin/bash
+# Claude Usage Tracker by Wixpa Products
+# Runs as root after the .pkg installs the app. Makes tracking "always on" for
+# every user of this Mac: a LaunchAgent in /Library/LaunchAgents starts the app
+# at login and every 2 minutes. Standard (non-admin) users cannot remove it.
+LABEL="com.wixpa.claude-usage-tracker"
+PLIST="/Library/LaunchAgents/${LABEL}.plist"
+EXE="/Applications/Claude Usage Tracker.app/Contents/MacOS/Claude Usage Tracker"
+
+cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${LABEL}</string>
+  <key>ProgramArguments</key>
+  <array><string>${EXE}</string><string>--hidden</string><string>--from-task</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>120</integer>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>/dev/null</string>
+</dict>
+</plist>
+EOF
+chown root:wheel "$PLIST"
+chmod 644 "$PLIST"
+
+# start it now for whoever is logged in (replaces a per-user copy the app made earlier)
+CONSOLE_USER=$(stat -f%Su /dev/console)
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+  CUID=$(id -u "$CONSOLE_USER")
+  launchctl bootout "gui/${CUID}/${LABEL}" 2>/dev/null || true
+  rm -f "/Users/${CONSOLE_USER}/Library/LaunchAgents/${LABEL}.plist"
+  launchctl enable "gui/${CUID}/${LABEL}" 2>/dev/null || true
+  launchctl bootstrap "gui/${CUID}" "$PLIST" 2>/dev/null || true
+fi
+exit 0

@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en" data-theme="teal">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'" />
+  <title>Claude Usage Tracker</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="theme3d.css" />
+</head>
+<body>
+  <!-- ================= SETUP / JOIN ================= -->
+  <section id="view-setup" class="view hidden">
+    <div class="app-frame">
+      <header class="emp-head">
+        <div class="emp-brand"><img src="../../build/icon.png" alt="" /><div><b>Claude usage</b><span>Tracker</span></div></div>
+        <div class="by">by Wixpa Products</div>
+      </header>
+      <p id="setup-back" class="hidden"><a href="#" id="setup-back-link">← Back to status</a></p>
+      <div class="setup-grid">
+        <div class="card join-card" id="join-card"></div>
+        <div class="card">
+          <h2>Owner / admin</h2>
+          <p class="muted">Sign in with the Supabase admin user to open the team dashboard.</p>
+          <label>Supabase project URL<input id="adm-url" placeholder="https://xxxx.supabase.co" spellcheck="false" /></label>
+          <label>Publishable (anon) key<input id="adm-key" placeholder="sb_publishable_… or eyJ…" spellcheck="false" /></label>
+          <label>Admin email<input id="adm-email" type="email" autocomplete="username" /></label>
+          <label>Password<input id="adm-pass" type="password" autocomplete="current-password" /></label>
+          <button class="btn primary" id="btn-admin-login">Sign in</button>
+          <p class="err" id="adm-err"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= EMPLOYEE ================= -->
+  <section id="view-employee" class="view hidden">
+    <div class="app-frame">
+      <header class="emp-head">
+        <div class="emp-brand"><img src="../../build/icon.png" alt="" /><div><b>Claude usage</b><span>Tracker</span></div></div>
+        <div class="emp-sub" id="emp-sub"></div>
+        <div class="live" id="emp-live"><span class="dot"></span><span id="emp-live-text">Starting…</span></div>
+      </header>
+      <div id="emp-status"></div>
+      <footer class="emp-foot"><span id="emp-close-hint">This window can be closed — tracking continues in the background.</span> · <a href="#" id="emp-admin-link">Admin sign in</a> · <span>by Wixpa Products</span></footer>
+    </div>
+  </section>
+
+  <!-- ================= ADMIN ================= -->
+  <section id="view-admin" class="view hidden">
+    <aside class="rail">
+      <div class="rail-brand"><img src="../../build/icon.png" alt="" /><div><b>Claude usage</b><span>Dashboard</span></div></div>
+      <nav class="tabs" id="tabs">
+        <button data-tab="overview" class="active"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15a8 8 0 1 1 16 0"/><path d="M12 15l4-5"/><circle cx="12" cy="15" r="1.4"/></svg><span>Overview</span></button>
+        <button data-tab="sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg><span>Sessions</span></button>
+        <button data-tab="team"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9" r="3"/><path d="M3.5 19c.8-3 3-4.5 5.5-4.5s4.7 1.5 5.5 4.5"/><circle cx="17" cy="8" r="2.3"/><path d="M15.5 13.6c2.2-.3 4.2 1 5 3.9"/></svg><span>Team &amp; devices</span></button>
+        <button data-tab="local"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="11" rx="1.5"/><path d="M9 20h6M12 16v4"/></svg><span>This computer</span></button>
+        <button data-tab="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h9M18 7h1M5 12h3M12 12h7M5 17h11M19 17h0"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="17.5" cy="17" r="2"/></svg><span>Settings</span></button>
+      </nav>
+      <div class="cal" id="cal"></div>
+      <div class="live" id="live"><span class="dot"></span><span id="live-text">Connecting…</span></div>
+    </aside>
+
+    <div class="main">
+    <header class="masthead">
+      <div class="mast-title"><div class="kicker" id="page-kicker"></div><h1 id="page-title">Overview</h1></div>
+    <div class="toolbar" id="toolbar">
+      <label class="inline">Claude account
+        <select id="f-account"><option value="">All accounts</option></select>
+      </label>
+      <div class="seg" id="f-range">
+        <button data-r="planweek" title="From the last weekly limit reset">Plan week</button>
+        <button data-r="today" class="active">Today</button>
+        <button data-r="yesterday">Yesterday</button>
+        <button data-r="7d">7 days</button>
+        <button data-r="30d">30 days</button>
+        <button data-r="custom">Custom</button>
+      </div>
+      <span id="custom-range" class="hidden">
+        <input type="date" id="f-from" /> – <input type="date" id="f-to" />
+      </span>
+      <div class="seg" id="f-metric" title="Limit used = ≈ % of one weekly limit. Each model is weighted by how heavy it is (Fable counts about 2× Opus), which matches how the plan limit is used up much better than raw tokens.">
+        <button data-m="cost" class="active">Limit used</button>
+        <button data-m="tokens">Tokens</button>
+      </div>
+      <span class="muted small" id="range-label"></span>
+    </div>
+    </header>
+
+    <main class="content">
+      <!-- OVERVIEW -->
+      <div class="tab-pane" id="pane-overview">
+        <div class="kpis" id="kpis"></div>
+        <div class="limits" id="limits"></div>
+        <div class="grid-2">
+          <div class="card"><div class="card-h"><h2>Usage by day</h2><span class="legend-note muted small">bars = each person · line = everyone</span></div><div class="chart-box"><canvas id="ch-daily"></canvas></div></div>
+          <div class="card"><div class="card-h"><h2>Model mix</h2></div><div class="chart-box"><canvas id="ch-models"></canvas></div></div>
+        </div>
+        <div id="plan-split"></div>
+        <div class="card">
+          <div class="card-h"><h2>Who used the most</h2><span class="muted small" id="lb-note"></span></div>
+          <div class="table-wrap"><table class="tbl" id="leaderboard"></table></div>
+        </div>
+        <div class="card"><div class="card-h"><h2>Models per person</h2></div><div class="chart-box tall"><canvas id="ch-devmodel"></canvas></div></div>
+        <div class="card"><div class="card-h"><h2>When people use Claude</h2><span class="muted small" id="hours-note"></span></div><div class="table-wrap"><table class="tbl heat" id="hours"></table></div></div>
+        <div class="card"><div class="card-h"><h2>Limit hits</h2><span class="muted small">Times someone got “limit reached” in Claude</span></div><div class="table-wrap"><table class="tbl" id="hits"></table></div></div>
+      </div>
+
+      <!-- SESSIONS -->
+      <div class="tab-pane hidden" id="pane-sessions">
+        <div class="card">
+          <div class="card-h">
+            <h2>Sessions</h2>
+            <div class="filters">
+              <select id="s-device"><option value="">Everyone</option></select>
+              <select id="s-model"><option value="">All models</option></select>
+              <select id="s-kind"><option value="">All types</option><option value="desktop/local">Desktop · Local</option><option value="desktop/cloud">Desktop · Cloud</option><option value="cli/local">Terminal (CLI)</option><option value="sdk/local">SDK</option></select>
+              <input id="s-q" placeholder="Search project" />
+              <label class="inline small"><input type="checkbox" id="s-off" /> Off-hours only</label>
+            </div>
+          </div>
+          <p class="muted small" style="margin:0 0 8px">Click a session to see the time of every prompt and every model response in it.</p>
+          <div class="table-wrap"><table class="tbl clickable" id="sessions"></table></div>
+        </div>
+      </div>
+
+      <!-- TEAM -->
+      <div class="tab-pane hidden" id="pane-team">
+        <div class="card req-card">
+          <div class="card-h"><h2>Join requests</h2>
+            <div class="filters"><label class="inline small"><input type="checkbox" id="join-open" checked /> Allow new requests</label><button class="btn sm" id="btn-team-code">Team code</button></div>
+          </div>
+          <div id="requests"></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><h2>Employees &amp; laptops</h2>
+            <form id="add-dev" class="filters"><input id="add-dev-name" placeholder="Employee name (e.g. Ali – Laptop 2)" required /><button class="btn primary">Add &amp; get setup code</button></form>
+          </div>
+          <div class="table-wrap"><table class="tbl" id="devices"></table></div>
+          <p class="muted small">Each laptop gets its own code. Revoking a code stops that laptop from reporting immediately. “Last seen” older than 40 s means the tracker is closed or the laptop is offline — usage made meanwhile is uploaded automatically when it comes back.</p>
+        </div>
+        <div class="card">
+          <div class="card-h"><h2>Claude accounts seen</h2></div>
+          <div class="table-wrap"><table class="tbl" id="accounts"></table></div>
+        </div>
+      </div>
+
+      <!-- LOCAL -->
+      <div class="tab-pane hidden" id="pane-local"><div id="local-status"></div></div>
+
+      <!-- SETTINGS -->
+      <div class="tab-pane hidden" id="pane-settings">
+        <div class="card">
+          <h2>Settings</h2>
+          <div id="settings-body"></div>
+        </div>
+      </div>
+    </main>
+    </div>
+  </section>
+
+  <div id="modal" class="modal hidden"><div class="modal-card" id="modal-card"></div></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="../../node_modules/chart.js/dist/chart.umd.min.js"></script>
+  <script src="demo.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.log
+.env
+build/team.json
+
+# generated media and local tooling
+scripts/video/shots/
+scripts/video/shots-sunset/
+scripts/video/vo/
+.claude/

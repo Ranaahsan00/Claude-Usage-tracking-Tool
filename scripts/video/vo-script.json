@@ -1,0 +1,88 @@
+{
+  "landscape": [
+    {
+      "id": "l01",
+      "text": "Your whole team shares one Claude plan."
+    },
+    {
+      "id": "l02",
+      "text": "But the weekly limit runs out early, and nobody can tell who used it."
+    },
+    {
+      "id": "l03",
+      "text": "Meet Claude Usage Tracker, by Wixpa Products."
+    },
+    {
+      "id": "l04",
+      "text": "One live dashboard for every laptop, updated every ten seconds."
+    },
+    {
+      "id": "l05",
+      "text": "See exactly how much of each weekly limit every person used, and what was used outside the tracker."
+    },
+    {
+      "id": "l06",
+      "text": "Know which models they reach for. Fable, Opus, Sonnet and Haiku, per person, per day."
+    },
+    {
+      "id": "l07",
+      "text": "Spot late night and weekend use at a glance."
+    },
+    {
+      "id": "l08",
+      "text": "Open any session to see every prompt, timed to the second."
+    },
+    {
+      "id": "l09",
+      "text": "Employees join with just their name. You approve, and they are connected."
+    },
+    {
+      "id": "l10",
+      "text": "It runs on Windows, Mac and Linux, starts by itself, and keeps counting even when the laptop is offline."
+    },
+    {
+      "id": "l11",
+      "text": "Private by design. No chat content. Only times, models and token counts."
+    },
+    {
+      "id": "l12",
+      "text": "Six color themes, and any month is one click away."
+    },
+    {
+      "id": "l13",
+      "text": "Claude Usage Tracker. Know who uses your Claude plan."
+    }
+  ],
+  "portrait": [
+    {
+      "id": "r01",
+      "text": "Who burned through your team's Claude limit?"
+    },
+    {
+      "id": "r02",
+      "text": "Claude Usage Tracker shows you, live."
+    },
+    {
+      "id": "r03",
+      "text": "Every person's share of the weekly limit."
+    },
+    {
+      "id": "r04",
+      "text": "Every model, every prompt, even late at night."
+    },
+    {
+      "id": "r05",
+      "text": "Employees join with just their name. You approve."
+    },
+    {
+      "id": "r06",
+      "text": "Windows, Mac and Linux. Private by design."
+    },
+    {
+      "id": "r07",
+      "text": "Claude Usage Tracker, by Wixpa Products."
+    }
+  ],
+  "neuralVoice": "en-US-AndrewNeural",
+  "neuralRate": "+4%"
+}

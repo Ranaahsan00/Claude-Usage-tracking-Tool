@@ -1,0 +1,54 @@
+# Builds the Windows and macOS installers on GitHub's own machines.
+# Run it from the repository's "Actions" tab → "Build installers" → "Run workflow".
+# Optional repository secrets (Settings → Secrets → Actions) so employees only type their name:
+#   TEAM_SERVER_URL   e.g. https://xxxx.supabase.co
+#   TEAM_PUBLIC_KEY   the publishable key
+name: Build installers
+on:
+  workflow_dispatch:
+
+jobs:
+  mac:
+    runs-on: macos-14
+    env:
+      TEAM_URL: ${{ secrets.TEAM_SERVER_URL }}
+      TEAM_KEY: ${{ secrets.TEAM_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Team server (optional)
+        if: env.TEAM_URL != ''
+        run: printf '{"serverUrl":"%s","publicKey":"%s"}' "$TEAM_URL" "$TEAM_KEY" > build/team.json
+      - run: npm run dist:mac -- --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-installers
+          path: |
+            dist/*.dmg
+            dist/*.pkg
+
+  windows:
+    runs-on: windows-latest
+    env:
+      TEAM_URL: ${{ secrets.TEAM_SERVER_URL }}
+      TEAM_KEY: ${{ secrets.TEAM_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Team server (optional)
+        if: env.TEAM_URL != ''
+        shell: bash
+        run: printf '{"serverUrl":"%s","publicKey":"%s"}' "$TEAM_URL" "$TEAM_KEY" > build/team.json
+      - run: npm run dist:win -- --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/*.exe

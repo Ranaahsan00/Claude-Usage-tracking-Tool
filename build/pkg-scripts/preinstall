@@ -1,0 +1,10 @@
+#!/bin/bash
+# Claude Usage Tracker by Wixpa Products — stop the running copy before an install/upgrade.
+LABEL="com.wixpa.claude-usage-tracker"
+CONSOLE_USER=$(stat -f%Su /dev/console)
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+  launchctl bootout "gui/$(id -u "$CONSOLE_USER")/${LABEL}" 2>/dev/null || true
+fi
+pkill -f "/Claude Usage Tracker.app/Contents/MacOS/" 2>/dev/null || true
+sleep 1
+exit 0

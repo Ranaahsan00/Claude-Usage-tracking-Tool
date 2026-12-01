@@ -1,0 +1,152 @@
+{
+  "name": "claude-usage-tracker",
+  "version": "1.6.0",
+  "description": "Tracks Claude Code / Claude desktop usage of every team laptop and shows who uses the shared plan.",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dry-run": "node scripts/dry-run.js",
+    "test": "node scripts/test-db.mjs",
+    "mock-server": "node scripts/mock-supabase.mjs",
+    "demo": "node scripts/serve-demo.js",
+    "icons": "node scripts/make-icons.js",
+    "dist": "electron-builder --win nsis --x64",
+    "dist:win": "electron-builder --win nsis --x64",
+    "dist:mac": "chmod +x build/pkg-scripts/* build/mac-uninstall.command && electron-builder --mac --universal",
+    "dist:linux": "electron-builder --linux dir --x64 && node scripts/build-linux.mjs",
+    "dist:mac-zip": "node scripts/build-mac.mjs",
+    "dist:all": "npm run dist:win && npm run dist:linux && npm run dist:mac-zip",
+    "video": "electron scripts/video/record.js && node scripts/video/remux.mjs dist/Claude-Usage-Tracker-promo.mp4 dist/Claude-Usage-Tracker-promo-final.mp4"
+  },
+  "author": {
+    "name": "Wixpa Products"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "chart.js": "^4.6.2"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "@fontsource-variable/fraunces": "^5.3.0",
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "productName": "Claude Usage Tracker",
+  "private": true,
+  "build": {
+    "appId": "com.claude-usage-tracker.app",
+    "productName": "Claude Usage Tracker",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "build/tray.png",
+      "package.json",
+      "node_modules/chart.js/dist/chart.umd.min.js",
+      "node_modules/chart.js/package.json",
+      "build/trayTemplate.png",
+      "build/trayTemplate@2x.png"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "legalTrademarks": "Wixpa Products"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": true,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Claude Usage Tracker",
+      "include": "build/installer.nsh"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "pkg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "icon": "build/icon-mac.png",
+      "category": "public.app-category.productivity",
+      "minimumSystemVersion": "13.0",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "extraResources": [
+        {
+          "from": "build/mac-uninstall.command",
+          "to": "Uninstall Claude Usage Tracker.command"
+        }
+      ],
+      "extendInfo": {
+        "NSHumanReadableCopyright": "Copyright © 2026 Wixpa Products"
+      }
+    },
+    "extraResources": [
+      {
+        "from": "build/watchdog.ps1",
+        "to": "watchdog.ps1"
+      },
+      {
+        "from": "build",
+        "to": ".",
+        "filter": [
+          "team.json"
+        ]
+      }
+    ],
+    "copyright": "Copyright © 2026 Wixpa Products",
+    "pkg": {
+      "scripts": "build/pkg-scripts",
+      "installLocation": "/Applications",
+      "allowAnywhere": false,
+      "allowCurrentUserHome": false,
+      "allowRootDirectory": true,
+      "isRelocatable": false,
+      "isVersionChecked": false,
+      "overwriteAction": "upgrade"
+    },
+    "dmg": {
+      "title": "Claude Usage Tracker ${version}"
+    },
+    "linux": {
+      "target": [
+        "dir"
+      ],
+      "icon": "build/icon-mac.png",
+      "category": "Utility",
+      "executableName": "claude-usage-tracker",
+      "synopsis": "Shows who uses your team's Claude plan",
+      "description": "Claude Usage Tracker by Wixpa Products",
+      "desktop": {
+        "entry": {
+          "Name": "Claude Usage Tracker",
+          "Comment": "Claude usage tracking by Wixpa Products",
+          "StartupWMClass": "Claude Usage Tracker"
+        }
+      }
+    },
+    "appImage": {
+      "artifactName": "Claude-Usage-Tracker-${version}-x86_64.AppImage"
+    }
+  }
+}
