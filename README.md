@@ -1,198 +1,198 @@
 # Claude Usage Tracker
 
-Ye ek desktop app hai jo team ke har laptop par chalti hai aur batati hai ke shared Claude plan **kaun, kis model se, kab aur kitna** use kar raha hai. Ye Claude Code ke terminal aur Claude Desktop app, dono ka usage track karti hai.
+A desktop app that runs on every laptop in your team and shows **who is using your shared Claude plan, with which model, when, and how much**. It tracks both Claude Code in the terminal and the Claude Desktop app.
 
-- Har laptop har **10 second** baad naya usage server par bhejta hai (system tray se, chupchaap).
-- Owner ko ek **dashboard** milta hai: kis ne sab se zyada use kiya, kis din, kaun sa model (Fable / Opus / Sonnet / Haiku), total ka kitna %, chats ke naam, aur ye ke session local tha ya cloud.
-- **Backend free hai:** Supabase ka free plan (Postgres). Isay setup karne mein lagbhag 10 minute lagte hain.
-- **Kisi bhi Claude account ke saath chalti hai:** jo account laptop par login ho, usage usi ke naam par record hota hai. Agar account badal dein to tracker khud naya account pakar leta hai, kuch dobara setup nahi karna parta. Dashboard par account ke hisaab se filter bhi kar sakte hain.
+- Every laptop sends new usage to the server **every 10 seconds** (quietly, from the system tray).
+- The owner gets a **dashboard**: who used the most, on which day, which model (Fable / Opus / Sonnet / Haiku), each person's share of the total, and whether a session was local or in the cloud.
+- **The backend is free:** it runs on Supabase's free plan (Postgres). Setup takes about 10 minutes.
+- **Works with any Claude account:** usage is recorded under whichever account is signed in on the laptop. If someone switches accounts, the tracker picks up the new one automatically, with no extra setup. You can also filter the dashboard by account.
 
 ---
 
-## 1. Kya track hota hai aur kya nahi (pehle ye parh lein)
+## 1. What is tracked, and what is not (read this first)
 
-| Source | Kya milta hai |
+| Source | What you get |
 |---|---|
-| **Claude Desktop → Code tab (local sessions)** | Har API call ka model, tokens, time aur project folder (chat ka naam/title nahi) |
-| **Claude Code terminal (`claude`)** | Upar wala sab kuch |
-| **Desktop → Code tab (cloud sessions)** | Title, model aur time (agar desktop app ne list kiya ho). Tokens local nahi hote, is liye "n/a" dikhega |
-| **Har prompt ka waqt** | Har message bhejne ka exact time (sirf time, text nahi), aur us ke baad har model response ka time aur tokens |
-| **Limit hits** | Jab bhi kisi ko "limit reached" aaya: kaun, kab, kaun si limit |
-| **Plan limits %** | 5-hour aur weekly %. Agar kisi laptop par terminal mein `claude` login ho to **har minute live reading** aati hai. Warna Claude Desktop ki apni reading use hoti hai, jo sirf tab update hoti hai jab koi *Settings → Usage* kholta hai. Do readings ke darmiyan dashboard usage se **andaza (≈)** lagata rehta hai |
-| **Normal Chat tab / claude.ai website / mobile** | ❌ Ye data laptop par save hi nahi hota. Ye sirf plan-limit % mein nazar aata hai |
+| **Claude Desktop → Code tab (local sessions)** | Model, tokens, time and project folder for every API call (not the chat name or title) |
+| **Claude Code in the terminal (`claude`)** | Everything above |
+| **Claude Desktop → Code tab (cloud sessions)** | Model and time (if the desktop app has listed them). Tokens are not stored locally, so they show as "n/a" |
+| **Time of every prompt** | The exact time each message was sent (only the time, never the text), plus the time and tokens of every model response after it |
+| **Limit hits** | Every time someone got "limit reached": who, when, and which limit |
+| **Plan limits %** | The 5-hour and weekly %. If `claude` is signed in in the terminal on any tracked laptop, you get a **live reading every minute**. Otherwise the app uses Claude Desktop's own reading, which only updates when someone opens *Settings → Usage*. Between two readings the dashboard keeps an **estimate (≈)** based on usage |
+| **Normal Chat tab / claude.ai website / mobile** | ❌ This data is never saved on the laptop. It only shows up in the plan-limit % |
 
-**Chat ka content aur chat ke naam (titles) kabhi upload nahi hote.** Sirf model, project folder ka naam, time (har prompt ka bhi) aur token counts jaate hain.
+**Chat content and chat names (titles) are never uploaded.** Only the model, the project folder name, times (including every prompt's time) and token counts are sent.
 
-**"Limit used" kya hai?** Plan fixed hai, is liye dashboard par koi $ amount nahi dikhta. Har response ko model ke hisaab se wazan diya jata hai (Fable, Opus se taqreeban 2× bhaari hai, to Fable ki ek ghanta ki chat limit ko 2× tez khaati hai), aur phir use **ek weekly limit ke %** mein dikhaya jata hai. Ye wazan raw tokens se kahin behtar batata hai ke limit kitni khatam hui. Dashboard par "Limit used" aur "Tokens" ke darmiyan switch kar sakte hain. Wazan Supabase ki `model_prices` table se aata hai.
+**What is "Limit used"?** The plan is fixed-price, so the dashboard shows no dollar amounts. Each response is weighted by its model (Fable is roughly 2× heavier than Opus, so an hour of Fable uses the limit about twice as fast) and shown as a **% of one weekly limit**. This weighting reflects how much of the limit was used far better than raw tokens. You can switch the dashboard between "Limit used" and "Tokens". The weights come from the `model_prices` table in Supabase.
 
 ---
 
-## 2. Backend setup (sirf ek dafa, owner kare)
+## 2. Backend setup (one time, done by the owner)
 
-1. <https://supabase.com> par free account banayein → **New project**. Region apne qareeb wala chunein (masalan Mumbai ya Singapore) aur database password mazboot rakhein.
-2. **SQL Editor** kholein → [`supabase/schema.sql`](supabase/schema.sql) ka poora text paste karein → **Run**. (Baad mein app update karein to isay dobara chalana bhi safe hai.)
-3. **Authentication → Sign In / Providers** mein **"Allow new users to sign up" OFF** kar dein.
-4. **Authentication → Users → Add user → Create new user**: apna email aur mazboot password dein, aur "Auto Confirm User" tick karein.
-5. SQL Editor mein ye chalayein (apna email daal kar):
+1. Create a free account at <https://supabase.com> → **New project**. Pick a region close to you (for example Mumbai or Singapore) and choose a strong database password.
+2. Open the **SQL Editor** → paste the whole of [`supabase/schema.sql`](supabase/schema.sql) → **Run**. (It is safe to run again later when you update the app.)
+3. Under **Authentication → Sign In / Providers**, turn **"Allow new users to sign up" OFF**.
+4. Under **Authentication → Users → Add user → Create new user**, enter your email and a strong password, and tick "Auto Confirm User".
+5. In the SQL Editor, run this (with your own email):
    ```sql
-   insert into public.admins (user_id) select id from auth.users where email = 'aapka@email.com';
+   insert into public.admins (user_id) select id from auth.users where email = 'you@example.com';
    ```
-6. **Project Settings → API Keys** se do cheezein copy karein: **Project URL** aur **Publishable key** (purane projects mein ise `anon` key kehte hain).
+6. From **Project Settings → API Keys**, copy two things: the **Project URL** and the **Publishable key** (older projects call it the `anon` key).
 
-> Publishable key public hoti hai, isay share karna safe hai. **`service_role` / secret key kabhi kisi ko na dein aur app mein bhi na daalein.**
+> The publishable key is public and safe to share. **Never give anyone the `service_role` / secret key, and never put it in the app.**
 
 ---
 
-## 3. App install karna
+## 3. Installing the app
 
-Installer: `dist\Claude Usage Tracker Setup 1.6.0.exe` (isay kaise banana hai, neeche section 7 mein hai).
+Installer: `dist\Claude Usage Tracker Setup 1.6.0.exe` (section 7 explains how to build it).
 
-- Installer **poore computer ke liye** install hota hai (Program Files). Is liye install karte waqt **ek dafa admin password / UAC "Yes"** maanga jata hai. Ye step aap khud karein.
-- Publisher: **Wixpa Products** (installer ki properties, "Apps & features" aur app ke andar yahi naam aata hai).
-- Installer abhi code-signing certificate ke baghair hai, is liye Windows "SmartScreen" aur UAC par "Unknown publisher" likha aa sakta hai. Wahan **More info → Run anyway** dabayein. UAC par bhi "Verified publisher: Wixpa Products" dikhwane ke liye ek code-signing certificate (OV/EV) lena hoga. Wo mil jaye to build mein laga dena 5 minute ka kaam hai.
+- The installer installs **for the whole computer** (Program Files), so it asks **once for an admin password / UAC "Yes"**. Do this step yourself.
+- Publisher: **Wixpa Products** (this name appears in the installer properties, in "Apps & features" and inside the app).
+- The installer is not code-signed yet, so Windows SmartScreen and UAC may say "Unknown publisher". Click **More info → Run anyway**. To show "Verified publisher: Wixpa Products" on UAC you need a code-signing certificate (OV/EV). Once you have one, adding it to the build takes about 5 minutes.
 
-### Owner ke laptop par
-1. Install karein → **Owner / admin** wale hisse mein Project URL, Publishable key, email aur password daalein → **Sign in**.
-2. Agar aap khud bhi Claude use karte hain: **This computer → Track this computer too**.
+### On the owner's laptop
+1. Install → in the **Owner / admin** section, enter the Project URL, Publishable key, email and password → **Sign in**.
+2. If you use Claude yourself too: **This computer → Track this computer too**.
 
-### Har employee ke liye (token bhejne ki zaroorat nahi)
-1. Employee ke laptop par app install karein aur kholein.
-2. Employee **apna naam** likhe → **Request access**. Screen par "Waiting for approval" aa jayega.
-3. Aap ke dashboard mein **Team & devices → Join requests** mein request aa jati hai (sidebar mein laal badge bhi dikhta hai). Naam theek karna ho to wahin badal dein → **Approve**.
-4. Approve karte hi employee ka laptop **khud connect** ho jata hai (10 second ke andar) aur purani history upload hona shuru ho jati hai.
+### For each employee (no token to send)
+1. Install the app on the employee's laptop and open it.
+2. The employee types **their name** → **Request access**. The screen shows "Waiting for approval".
+3. The request appears on your dashboard under **Team & devices → Join requests** (the sidebar also shows a red badge). Fix the name there if needed → **Approve**.
+4. As soon as you approve, the employee's laptop **connects by itself** (within 10 seconds) and starts uploading its past history.
 
-- Installer mein aap ke server ka address (`build/team.json`: Project URL + publishable key) pehle se shamil hai, is liye employee ko kuch paste nahi karna parta. Isme koi secret nahi hai, aur har laptop ko phir bhi aap ka approval chahiye.
-- Agar kisi ne baghair `team.json` wala installer chalaya ho: **Team & devices → Team code** copy karke de dein. Wo ek dafa paste karega, phir naam likh kar request bhejega.
-- Nayi requests band karni hon to **Allow new requests** ka tick hata dein.
-- Purana tareeqa (setup code) bhi chalta hai: **Add & get setup code**, aur employee screen par "I have a setup code from the admin".
+- The installer already contains your server address (`build/team.json`: Project URL + publishable key), so employees don't have to paste anything. It holds no secrets, and every laptop still needs your approval.
+- If someone ran an installer without `team.json`: copy **Team & devices → Team code** and send it to them. They paste it once, then type their name and send the request.
+- To stop new requests, untick **Allow new requests**.
+- The older way (setup code) still works: **Add & get setup code**, and on the employee's screen, "I have a setup code from the admin".
 
-Install hote hi laptop ki **purani history bhi upload** ho jati hai. Claude Code apne transcripts default taur par ~30 din tak rakhta hai, is liye pichle hafton ka data bhi aa jata hai. Yani jo is hafte Fable use kar raha tha, wo foran nazar aa jayega.
+Right after install, the laptop also **uploads its past history**. Claude Code keeps its transcripts for about 30 days by default, so you get the previous weeks too. Whoever was using Fable this week shows up right away.
 
 ---
 
 ## 4. Dashboard
 
-- **Weekly limit · (account)** card: har Claude account ka alag. Misal: account ka 50% use hua hai to har banday ka hissa is tarah dikhta hai: *Umair ≈ 12% of 50%*. Jo hissa kisi tracked laptop ka nahi, wo **"Not tracked"** row mein aata hai: aise laptops jin par tracker install nahi, ya Chat tab / claude.ai / phone. Ye hamesha us account ke apne weekly reset se ab tak ka hisaab hai.
-  - Ye kaise pata chalta hai: jis account ka saara use track ho raha ho, us se maloom hota hai ke kitna use = 1% limit. Same plan ki limit same hoti hai, is liye baqi accounts par bhi wahi hisaab lagta hai. Jitna % is se zyada hai, wo "Not tracked" hai.
-- **Who used the most:** agar kai accounts hain to har account ka alag group banta hai, aur share usi account ke andar 100% mein se hota hai (alag accounts ki limits alag hoti hain, is liye unhein mila kar % nikalna ghalat hota).
-- **When people use Claude:** har banday ka ghante-wise heat map. Office hours ke bahar wale ghante shaded hain, aur aakhri column batata hai ke kitna use office hours ke bahar hua.
-- **Usage by day**, **Model mix**, **Models per person** charts.
-- **Sessions** tab: har session ka project, type (Desktop Local / Cloud / Terminal), models, limit used, shuru aur aakhri waqt, prompts ki ginti, aur ek chhoti 24-ghante ki patti jis mein raat wale ghante laal hote hain. "Off-hours only" tick karke sirf raat/chhutti wale sessions dekhein.
-- **Session par click karein:** us chat ka poora timeline khulta hai. Har prompt ka din aur time (seconds tak), us ke baad kitne model responses aaye, kaun sa model, kitne tokens aur weekly limit ka kitna %. Row par click karein to har response alag alag dikhta hai. Office hours ke bahar wale prompts "off-hours" se mark hote hain.
-- **Claude accounts seen → Remove:** kisi purane Claude account ko hata dein. Us ki saved limit readings aur us account ka saara usage, sessions aur prompt times delete ho jaate hain (wapas nahi aate). Agar koi laptop abhi bhi wohi account use kar raha ho to agli sync par wo dobara nazar aa jayega.
-- **Settings → Colours:** 6 color schemes: Teal & green (default), Ocean blue, Sunset, Royal purple & gold, Crimson olive & white, Graphite & lime. Sidebar ke neeche saal aur mahine par click karke poore mahine ka data dekhein.
-- **Settings → Office hours:** apne office ka waqt aur chhutti ke din (Sat/Sun) set karein.
-- **Limit hits:** kis ko kab limit lagi.
-- **Team & devices:** laptops online/offline, kis ka account login hai, kitna data abhi upload hona baqi hai, aur **Live limit %** (kya ye laptop har minute exact limit parh raha hai). Yahan se naya code bana sakte hain, rename, revoke ya delete kar sakte hain.
+- **Weekly limit · (account)** card, one per Claude account. For example, if 50% of an account's limit is used, each person's part shows as *Oliver ≈ 12% of 50%*. Any part that doesn't come from a tracked laptop appears in the **"Not tracked"** row: laptops without the tracker, or the Chat tab / claude.ai / phone. It always covers the time from that account's own weekly reset until now.
+  - How this is worked out: for an account whose usage is fully tracked, the app learns how much usage equals 1% of the limit. Accounts on the same plan have the same limit, so the same rate applies to the others. Anything above that is "Not tracked".
+- **Who used the most:** with several accounts, each account gets its own group, and shares add up to 100% within that account (different accounts have separate limits, so mixing them into one % would be wrong).
+- **When people use Claude:** an hour-by-hour heat map for each person. Hours outside office time are shaded, and the last column shows how much use happened outside office hours.
+- **Usage by day**, **Model mix** and **Models per person** charts.
+- **Sessions** tab: each session's project, type (Desktop Local / Cloud / Terminal), models, limit used, start and last time, number of prompts, and a small 24-hour strip where night hours are red. Tick "Off-hours only" to see only night and weekend sessions.
+- **Click a session** to open that chat's full timeline: the day and time of every prompt (to the second), how many model responses followed, which model, how many tokens and what % of the weekly limit. Click a row to see each response separately. Prompts outside office hours are marked "off-hours".
+- **Claude accounts seen → Remove:** removes an old Claude account. Its saved limit readings and all of that account's usage, sessions and prompt times are deleted (this cannot be undone). If a laptop is still using that account, it appears again at the next sync.
+- **Settings → Colours:** 6 color schemes: Teal & green (default), Ocean blue, Sunset, Royal purple & gold, Crimson olive & white, Graphite & lime. Click a year and month at the bottom of the sidebar to see that whole month.
+- **Settings → Office hours:** set your office hours and days off (Sat/Sun).
+- **Limit hits:** who hit a limit, and when.
+- **Team & devices:** which laptops are online or offline, which account each is signed in with, how much data is still waiting to upload, and **Live limit %** (whether this laptop reads the exact limit every minute). From here you can create a new code, rename, revoke or delete.
 
-### Har account ki limit har minute exact kaise aaye
-Exact live % sirf tab aata hai jab us account par kisi ek tracked laptop ka **terminal (Claude Code)** login ho. Us laptop par ek dafa:
+### Getting an exact limit reading every minute for each account
+The exact live % only comes in when the **terminal (Claude Code)** on at least one tracked laptop is signed in to that account. On that laptop, once:
 ```powershell
 claude
 ```
-phir `/login` likh kar wahi account chunein jo Claude Desktop mein hai. Team tab mein us laptop ka **Live limit %** "live" ho jayega. Agar "sign-in expired" aaye to terminal mein `claude` ek dafa dobara chala dein.
+then type `/login` and choose the same account that is used in Claude Desktop. In the Team tab, that laptop's **Live limit %** changes to "live". If it says "sign-in expired", run `claude` in the terminal once more.
 
-Jab tak live reading nahi hoti, card par **≈** wala andaza dikhta hai: aakhri asli reading + us ke baad ka usage, aur ye har 10 second mein update hota hai.
+Until a live reading arrives, the card shows an **≈** estimate: the last real reading plus the usage since then, updated every 10 seconds.
 
-Dashboard khula ho to har 10 second mein refresh hota hai.
+While the dashboard is open, it refreshes every 10 seconds.
 
-### Hamesha on (employee isay band ya logout nahi kar sakta)
+### Always on (employees can't close it or sign out)
 
-Setup code lagne ke baad laptop "locked" ho jata hai. Ye protections us waqt tak rehti hain jab tak app **uninstall** na ki jaye:
+Once a laptop is connected, it is "locked". These protections stay in place until the app is **uninstalled**:
 
-| Employee kya kare | Kya hota hai |
+| If the employee… | What happens |
 |---|---|
-| Window band kare | App tray mein chalti rehti hai |
-| Tray menu se band karna chahe | Quit ka option hi nahi hai |
-| Dusra setup code lagaye / disconnect kare | Block. Ye sirf admin login se ho sakta hai |
-| "Start with Windows" off kare (Task Manager → Startup apps) | App har 10 minute mein isay khud wapas on kar deti hai |
-| Task Manager se process kill kare | Watchdog task **2 minute ke andar** app dobara chala deta hai |
-| App ka settings folder delete kare | App Windows-encrypted backup se khud dobara connect ho jati hai |
-| Laptop restart kare / sign in kare | App sign-in par khud chal jati hai |
-| Internet band ho | Usage laptop par jama hota rehta hai. **Internet aate hi** (aur sleep se uthte hi) foran upload hota hai |
+| Closes the window | The app keeps running in the tray |
+| Tries to quit from the tray menu | There is no Quit option |
+| Enters a different setup code / disconnects | Blocked. Only an admin sign-in can do this |
+| Turns off "Start with Windows" (Task Manager → Startup apps) | The app turns it back on every 10 minutes |
+| Kills the process in Task Manager | The watchdog task restarts the app **within 2 minutes** |
+| Deletes the app's settings folder | The app reconnects by itself from an encrypted Windows backup |
+| Restarts the laptop / signs in | The app starts by itself at sign-in |
+| Goes offline | Usage keeps collecting on the laptop and uploads **as soon as the internet is back** (and right after waking from sleep) |
 
-- **Watchdog** Windows Task Scheduler mein *"Claude Usage Tracker"* naam ka task hai. Installer isay **sab users ke liye admin rights ke saath** banata hai. Agar employee ka Windows account **standard (non-admin)** hai to wo na isay delete kar sakta hai na disable, aur na hi app uninstall kar sakta hai.
-- Uninstall karne par task aur app dono khud hat jaate hain.
-- Dashboard ke **Team & devices** tab mein har laptop ki **Protection** dikhti hai: `protected` (sab theek), `user-level` (admin ke baghair install hua tha), `weak` (kuch band kiya gaya hai).
+- The **watchdog** is a task called *"Claude Usage Tracker"* in Windows Task Scheduler. The installer creates it **for all users with admin rights**. If the employee's Windows account is **standard (non-admin)**, they can't delete or disable it, and they can't uninstall the app either.
+- Uninstalling removes both the task and the app.
+- In the dashboard's **Team & devices** tab, each laptop shows its **Protection**: `protected` (all good), `user-level` (installed without admin), `weak` (something has been turned off).
 
-> ⚠️ **Zaroori:** agar employee ka Windows account **administrator** hai to wo kuch bhi band kar sakta hai, kyunki admin Windows par sab kuch kar sakta hai. Poori tarah lock karne ke liye employees ko **standard user** account dein aur admin password sirf aap ke paas rahe.
+> ⚠️ **Important:** if the employee's Windows account is an **administrator**, they can turn anything off, because an admin can do anything on Windows. To fully lock it down, give employees a **standard user** account and keep the admin password to yourself.
 
-Agar laptop phir bhi kisi tarah band rahe to dashboard par woh **offline** dikhega. Jab app dobara chalegi to beech ka sara usage khud upload ho jayega, kyunki data laptop ki Claude transcript files se parha jata hai. Usage chhupane ka sirf ek tareeqa hai ke koi Claude ki transcript files delete kar de, lekin aisi surat mein bhi plan-limit % mein farq nazar aa jata hai.
+If a laptop still ends up switched off somehow, the dashboard shows it as **offline**. When the app runs again, all usage from the gap uploads by itself, because the data is read from the laptop's Claude transcript files. The only way to hide usage is to delete Claude's transcript files, and even then the difference shows up in the plan-limit %.
 
-> Achha tareeqa yahi hai ke employees ko bata dein ke company ke Claude account ka usage track hota hai (sirf waqt aur numbers track hote hain, chat ka content ya naam nahi).
+> The best approach is to tell employees that usage of the company's Claude account is tracked (only times and numbers, never chat content or chat names).
 
 ---
 
-## 4b. Mac aur Linux
+## 4b. Mac and Linux
 
-Saare installers isi Windows computer par ban jate hain:
+All installers can be built on this Windows computer:
 ```powershell
 npm run dist:all
 ```
-`dist\` mein ye files banti hain:
+These files are created in `dist\`:
 
-| File | Kis ke liye |
+| File | For |
 |---|---|
 | `Claude Usage Tracker Setup 1.6.0.exe` | Windows 10/11 |
-| `Claude-Usage-Tracker-1.6.0-mac-arm64.zip` | Mac Apple Silicon (M1, M2, M3, M4…) |
-| `Claude-Usage-Tracker-1.6.0-mac-x64.zip` | Mac Intel |
+| `Claude-Usage-Tracker-1.6.0-mac-arm64.zip` | Mac with Apple Silicon (M1, M2, M3, M4…) |
+| `Claude-Usage-Tracker-1.6.0-mac-x64.zip` | Mac with Intel |
 | `claude-usage-tracker_1.6.0_amd64.deb` | Ubuntu, Debian, Linux Mint, Pop!_OS, Zorin… |
-| `claude-usage-tracker-1.6.0-linux-x64.tar.gz` | Baqi Linux (Fedora, Arch, openSUSE…) |
+| `claude-usage-tracker-1.6.0-linux-x64.tar.gz` | Other Linux (Fedora, Arch, openSUSE…) |
 
-### Mac (macOS 13 Ventura aur naye: 14 Sonoma, 15 Sequoia, 26 Tahoe)
-Mac ka kaunsa zip chahiye: **Apple menu → About This Mac**. "Chip: Apple M…" ho to `arm64`, "Processor: Intel" ho to `x64`.
+### Mac (macOS 13 Ventura and newer: 14 Sonoma, 15 Sequoia, 26 Tahoe)
+To pick the right zip: **Apple menu → About This Mac**. "Chip: Apple M…" means `arm64`; "Processor: Intel" means `x64`.
 
-1. Zip ko Mac par copy karein aur double-click se kholein (folder ban jayega).
-2. **Install Claude Usage Tracker.command** par double-click karein.
-   - Mac kahega ke file verify nahi ho sakti (app App Store se nahi hai):
-     - macOS 15 Sequoia / 26: **System Settings → Privacy & Security** → neeche **Open Anyway** → confirm.
-     - macOS 13–14: file par **right-click → Open → Open**.
-3. Terminal khulega aur ek dafa Mac ka password maangega. Script app ko `/Applications` mein daalti hai, Mac par hi sign karti hai, aur "always on" sab users ke liye laga deti hai.
-4. App menu bar (upar, ghari ke paas) mein aa jati hai. Employee naam likhe → **Request access** → aap approve karein.
+1. Copy the zip to the Mac and double-click it to unpack it (a folder appears).
+2. Double-click **Install Claude Usage Tracker.command**.
+   - macOS will say the file can't be verified (the app isn't from the App Store):
+     - macOS 15 Sequoia / 26: **System Settings → Privacy & Security** → scroll down to **Open Anyway** → confirm.
+     - macOS 13–14: **right-click the file → Open → Open**.
+3. Terminal opens and asks once for the Mac's password. The script puts the app in `/Applications`, signs it on the Mac itself, and turns on "always on" for all users.
+4. The app appears in the menu bar (top, next to the clock). The employee types their name → **Request access** → you approve.
 
 Uninstall: `/Applications/Claude Usage Tracker.app/Contents/Resources/Uninstall Claude Usage Tracker.command`.
 
-Mac par Claude Code apna login Keychain mein rakhta hai aur ye app Keychain nahi parhti. Is liye Mac par limit % "≈ estimate" se aata hai. Usage, prompts aur sessions poori tarah track hote hain.
+On Mac, Claude Code keeps its login in the Keychain, and this app doesn't read the Keychain. So on Mac the limit % comes from the "≈ estimate". Usage, prompts and sessions are fully tracked.
 
-> Agar kabhi Apple Developer ID ($99/saal) le lein to `npm run dist:mac` (Mac par) signed + notarized `.pkg/.dmg` bana deta hai, phir "Open Anyway" wala step khatam ho jata hai. Baghair Mac ke ye GitHub Actions (`.github/workflows/build.yml`) se bhi ban sakta hai.
+> If you get an Apple Developer ID ($99/year), `npm run dist:mac` (on a Mac) builds a signed and notarized `.pkg/.dmg`, and the "Open Anyway" step goes away. It can also be built without a Mac using GitHub Actions (`.github/workflows/build.yml`).
 
 ### Linux
-- **Ubuntu / Debian:** `.deb` par double-click (Software Center se Install), ya Terminal mein:
+- **Ubuntu / Debian:** double-click the `.deb` (installs through Software Center), or in a terminal:
   ```bash
   sudo apt install ./claude-usage-tracker_1.6.0_amd64.deb
   ```
-- **Baqi distros:**
+- **Other distributions:**
   ```bash
   tar xzf claude-usage-tracker-1.6.0-linux-x64.tar.gz
   cd claude-usage-tracker-1.6.0-linux-x64
   sudo ./install.sh
   ```
-- Install ke baad app menu mein "Claude Usage Tracker" aa jati hai. Har user ke login par khud chalti hai (`/etc/xdg/autostart`), aur band ho jaye to systemd timer 2 minute mein wapas chala deta hai.
-- Uninstall: `sudo apt remove claude-usage-tracker`, ya tar.gz wale folder mein `sudo ./uninstall.sh`.
-- Linux par Claude Desktop ka official version nahi hai, is liye wahan zyada tar terminal wala **Claude Code** track hota hai. Agar koi Linux Claude Desktop build (`~/.config/Claude`) ho to wo bhi track ho jati hai.
+- After install, "Claude Usage Tracker" appears in the app menu. It starts by itself at every user's login (`/etc/xdg/autostart`), and if it gets closed, a systemd timer restarts it within 2 minutes.
+- Uninstall: `sudo apt remove claude-usage-tracker`, or `sudo ./uninstall.sh` in the tar.gz folder.
+- There is no official Claude Desktop for Linux, so on Linux it mostly tracks **Claude Code** in the terminal. If a Linux build of Claude Desktop is present (`~/.config/Claude`), that is tracked too.
 
 ---
 
-## 5. Naya version install karna (update)
+## 5. Installing a new version (update)
 
-1. Pehle **Supabase → SQL Editor** mein naya [`supabase/schema.sql`](supabase/schema.sql) poora paste karke **Run** karein. Purana data safe rehta hai. (Join requests wala feature isi se chalta hai.)
-2. Phir har laptop par naya installer chalayein (admin password chahiye). Setup code dobara nahi daalna parta, laptop khud dobara connect ho jata hai.
-3. Update ke baad har laptop apni purani history se prompts ke times bhi ek dafa khud upload kar deta hai.
+1. First, in **Supabase → SQL Editor**, paste the whole new [`supabase/schema.sql`](supabase/schema.sql) and click **Run**. Existing data stays safe. (The join-requests feature depends on this step.)
+2. Then run the new installer on every laptop (needs the admin password). You don't need to enter the setup code again; the laptop reconnects by itself.
+3. After the update, each laptop also uploads prompt times from its past history once, automatically.
 
 ---
 
-## 6. Free tier ke hisaab
+## 6. Staying within the free tier
 
-- 6 laptops × har 10 second = roz lagbhag 52 hazaar choti requests. Supabase free plan mein requests ki koi had nahi hai.
-- Database: ek API call taqreeban 400 bytes leti hai. 6 heavy users ka 6 mahine ka data bhi 500 MB ki free limit se kaafi kam rehta hai. Purana data saaf karne ke liye (masalan 180 din se purana), SQL Editor mein ye chalayein:
+- 6 laptops × every 10 seconds ≈ 52,000 small requests a day. Supabase's free plan has no request limit.
+- Database: one API call takes about 400 bytes. Six months of data from 6 heavy users stays well under the 500 MB free limit. To clear old data (for example older than 180 days), run this in the SQL Editor:
   ```sql
   select public.prune_old_data(180);
   ```
-  Ya **Database → Extensions** mein `pg_cron` ON karke isay roz khud chalne ke liye schedule kar dein:
+  Or turn on `pg_cron` under **Database → Extensions** and schedule it to run daily:
   ```sql
   select cron.schedule('cut-prune', '17 3 * * *', $$select public.prune_old_data(180)$$);
   ```
-- Free projects 7 din tak bilkul use na hon to pause ho jate hain. Laptops har 10 second mein data bhejte rehte hain, is liye ye masla nahi aayega.
+- Free projects pause after 7 days with no activity. Laptops send data every 10 seconds, so this won't happen.
 
 ---
 
@@ -200,30 +200,30 @@ Mac par Claude Code apna login Keychain mein rakhta hai aur ye app Keychain nahi
 
 ```powershell
 npm install
-npm start            # app chalayein (dev mode)
-npm test             # end-to-end test: asli Postgres (PGlite) + mock Supabase + is laptop ka data
-npm run dry-run      # sirf is laptop ka data parh kar summary dikhaye, upload na kare
-npm run demo         # dashboard ka demo data ke saath browser preview (http://localhost:5179)
-npm run dist         # Windows installer bana kar dist\ folder mein rakhe
+npm start            # run the app (dev mode)
+npm test             # end-to-end test: real Postgres (PGlite) + mock Supabase + this laptop's data
+npm run dry-run      # read this laptop's data and print a summary, without uploading
+npm run demo         # preview the dashboard with demo data in a browser (http://localhost:5179)
+npm run dist         # build the Windows installer into dist\
 ```
 
 Structure:
 
 ```
 supabase/schema.sql      tables, security (RLS + hashed device tokens), ingest + admin functions
-src/agent/collector.js   ~/.claude/projects/**.jsonl + Claude Desktop metadata incrementally parhta hai
-src/agent/worker.js      background process: har 10 s scan → outbox (crash-safe) → upload
+src/agent/collector.js   reads ~/.claude/projects/**.jsonl + Claude Desktop metadata incrementally
+src/agent/worker.js      background process: scan every 10 s → outbox (crash-safe) → upload
 src/main/                Electron main: tray, encrypted settings (Windows DPAPI), admin API
 src/main/guard.js        always-on: auto-start, watchdog task, encrypted setup backup
 build/watchdog.ps1       registers the scheduled task; build/installer.nsh: installer/uninstaller steps
 src/renderer/            dashboard UI (Chart.js)
-scripts/                 tests, mock server, demo server, icon generator
+scripts/                 tests, mock server, demo server, icon generator, build and promo-video scripts
 ```
 
 ### Security
-- Har table par Row Level Security ON hai aur koi policy nahi. Is liye public key se koi bhi table directly na parh sakta hai na likh sakta hai.
-- Har laptop ke paas apna 256-bit token hai. Server par sirf us ka SHA-256 hash save hota hai. Revoke karte hi laptop ka access foran band ho jata hai.
-- Ek laptop sirf apni rows likh sakta hai. Kisi doosre laptop ka data overwrite nahi kar sakta.
-- Dashboard ke sab functions check karte hain ke login karne wala `admins` table mein hai.
-- Laptop par setup code aur admin login, dono Windows DPAPI (Electron `safeStorage`) se encrypted save hote hain.
-- Claude ka login token kabhi parha ya bheja nahi jata. Sirf live limit reading ke liye terminal wala token Anthropic ko hi bheja jata hai, aur use kabhi refresh nahi kiya jata.
+- Row Level Security is on for every table, with no policies. So nobody can read or write any table directly with the public key.
+- Each laptop has its own 256-bit token. The server stores only its SHA-256 hash. Revoking a laptop cuts off its access immediately.
+- A laptop can only write its own rows. It can't overwrite another laptop's data.
+- Every dashboard function checks that the signed-in user is in the `admins` table.
+- On the laptop, the setup code and the admin login are both stored encrypted with Windows DPAPI (Electron `safeStorage`).
+- Claude's login token is never uploaded anywhere. For the live limit reading only, the terminal's token is sent to Anthropic itself, and it is never refreshed.
