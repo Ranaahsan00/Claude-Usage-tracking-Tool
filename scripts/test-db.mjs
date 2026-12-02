@@ -125,6 +125,24 @@ ok(Number(acctFiltered.totals.requests) === 0, 'account filter isolates usage of
   ok(Number(left.a) === 0 && Number(left.e) === 0 && Number(left.l) === 0, `account removed with its usage (${r.events_deleted} events) and limit readings`);
 }
 
+// a hidden organisation's limit readings are deleted and never accepted again
+{
+  const ORG = 'org-old-desktop-reading';
+  const send = () => db.query(`select public.ingest($1, $2::jsonb)`, [dev.token, JSON.stringify({ limits: [{ org: ORG, source: 'desktop', t: new Date().toISOString(), buckets: { seven_day: { pct: 14 }, five_hour: { pct: 100 } } }] })]);
+  await send();
+  ok(Number((await db.query('select count(*) n from plan_limits where org_uuid = $1', [ORG])).rows[0].n) === 1, 'stale desktop reading of an unknown account arrives');
+  await staff.rpc('admin_hide_org', { p_org: ORG }).then(() => ok(false, 'non-admin hid an account'), () => ok(true, 'non-admin cannot hide an account'));
+  await admin.rpc('admin_hide_org', { p_org: ORG });
+  await send();
+  const n = (await db.query(`select (select count(*) from plan_limits where org_uuid = $1) l, (select count(*) from plan_limit_history where org_uuid = $1) h`, [ORG])).rows[0];
+  ok(Number(n.l) === 0 && Number(n.h) === 0, 'hidden account stays gone even when a laptop uploads it again');
+  await admin.rpc('admin_unhide_org', { p_org: ORG });
+  await send();
+  ok(Number((await db.query('select count(*) n from plan_limits where org_uuid = $1', [ORG])).rows[0].n) === 1, 'unhidden account is accepted again');
+  await db.query('delete from plan_limits where org_uuid = $1', [ORG]);
+  await db.query('delete from plan_limit_history where org_uuid = $1', [ORG]);
+}
+
 // self-join: employee asks with a secret, admin approves, the secret becomes the device token
 {
   const { anonRpc } = require(path.join(ROOT, 'src/main/api.js'));

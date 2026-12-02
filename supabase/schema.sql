@@ -109,6 +109,16 @@ create table if not exists public.plan_limit_history (
 );
 create index if not exists plan_limit_history_idx on public.plan_limit_history (org_uuid, captured_at);
 
+-- Claude accounts (organisations) the admin removed for good. A laptop's Claude
+-- Desktop can keep old readings of accounts that once signed in on it; without
+-- this list those readings would be uploaded again after every delete.
+--   hide one:  select public.admin_hide_org('<org_uuid>');   (or from the SQL Editor:
+--              insert into public.hidden_orgs (org_uuid) values ('<org_uuid>') on conflict do nothing;)
+create table if not exists public.hidden_orgs (
+  org_uuid  text primary key,
+  hidden_at timestamptz not null default now()
+);
+
 -- every time somebody actually hit a limit (HTTP 429 in their transcript)
 create table if not exists public.limit_hits (
   id           text primary key,
@@ -173,6 +183,7 @@ alter table public.plan_limit_history enable row level security;
 alter table public.limit_hits         enable row level security;
 alter table public.model_prices       enable row level security;
 alter table public.prompts            enable row level security;
+alter table public.hidden_orgs        enable row level security;
 
 revoke all on all tables    in schema public from anon, authenticated;
 revoke all on all sequences in schema public from anon, authenticated;
@@ -330,6 +341,7 @@ begin
   -- plan limit readings
   for v_lim in select * from jsonb_array_elements(coalesce(p_payload -> 'limits', '[]'::jsonb)) loop
     continue when coalesce(v_lim ->> 'org', '') = '' or jsonb_typeof(v_lim -> 'buckets') <> 'object';
+    continue when exists (select 1 from public.hidden_orgs ho where ho.org_uuid = v_lim ->> 'org');
     if not exists (
       select 1 from public.plan_limits pl
        where pl.org_uuid = v_lim ->> 'org' and pl.source = v_lim ->> 'source'
@@ -548,6 +560,27 @@ begin
    where h.org_uuid = v_org and not exists (select 1 from public.accounts a where a.org_uuid = h.org_uuid);
   update public.devices set account_uuid = null where account_uuid = p_account;
   return jsonb_build_object('ok', true, 'events_deleted', n_ev, 'limit_rows_deleted', n_lim);
+end $$;
+
+-- Remove a limit reading for good: delete it and ignore future uploads of that organisation.
+create or replace function public.admin_hide_org(p_org text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  perform public._assert_admin();
+  insert into public.hidden_orgs (org_uuid) values (p_org) on conflict do nothing;
+  delete from public.plan_limits where org_uuid = p_org;
+  get diagnostics n = row_count;
+  delete from public.plan_limit_history where org_uuid = p_org;
+  return jsonb_build_object('ok', true, 'limit_rows_deleted', n);
+end $$;
+
+create or replace function public.admin_unhide_org(p_org text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  perform public._assert_admin();
+  delete from public.hidden_orgs where org_uuid = p_org;
+  return jsonb_build_object('ok', true);
 end $$;
 
 -- Everything the dashboard needs in one round-trip.
@@ -770,6 +803,10 @@ grant execute on function public.admin_rotate_device(uuid) to authenticated;
 grant execute on function public.admin_update_device(uuid, text, boolean) to authenticated;
 grant execute on function public.admin_delete_device(uuid) to authenticated;
 grant execute on function public.admin_delete_account(text) to authenticated;
+revoke all on function public.admin_hide_org(text)     from public, anon, authenticated;
+revoke all on function public.admin_unhide_org(text)   from public, anon, authenticated;
+grant execute on function public.admin_hide_org(text)   to authenticated;
+grant execute on function public.admin_unhide_org(text) to authenticated;
 grant execute on function public.admin_overview(timestamptz, timestamptz, text, text) to authenticated;
 grant execute on function public.admin_session_detail(text, text) to authenticated;
 
