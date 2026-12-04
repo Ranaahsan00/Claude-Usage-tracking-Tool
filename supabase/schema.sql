@@ -209,6 +209,28 @@ returns timestamptz language sql immutable set search_path = public as $$
     else p_ms::timestamptz end;
 $$;
 
+-- A limit reading with "resets_at" rounded to the minute. Anthropic sends the same
+-- reset time with different milliseconds on every call; without this every
+-- unchanged reading would be stored again in plan_limit_history.
+create or replace function public._norm_buckets(b jsonb)
+returns jsonb language sql immutable set search_path = public as $$
+  select coalesce(jsonb_object_agg(e.k,
+           case when jsonb_typeof(e.v) = 'object' and e.v ? 'resets_at'
+                then e.v || jsonb_build_object('resets_at',
+                       to_char(date_trunc('minute', public._ts(e.v ->> 'resets_at') + interval '30 seconds') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI'))
+                else e.v end), '{}'::jsonb)
+  from jsonb_each(coalesce(b, '{}'::jsonb)) e(k, v);
+$$;
+
+-- clean-up: drop history rows that only repeat the reading before them
+delete from public.plan_limit_history h
+using (
+  select id, public._norm_buckets(buckets) nb,
+         lag(public._norm_buckets(buckets)) over (partition by org_uuid, source order by captured_at, id) prev_nb
+  from public.plan_limit_history
+) d
+where h.id = d.id and d.nb = d.prev_nb;
+
 create or replace function public.is_admin()
 returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.admins where user_id = auth.uid());
@@ -345,7 +367,7 @@ begin
     if not exists (
       select 1 from public.plan_limits pl
        where pl.org_uuid = v_lim ->> 'org' and pl.source = v_lim ->> 'source'
-         and pl.buckets = v_lim -> 'buckets') then
+         and public._norm_buckets(pl.buckets) = public._norm_buckets(v_lim -> 'buckets')) then
       insert into public.plan_limit_history (org_uuid, source, buckets, captured_at, device_id)
       values (v_lim ->> 'org', v_lim ->> 'source', v_lim -> 'buckets',
               coalesce(public._ts(v_lim ->> 't'), now()), v_dev.id);
@@ -464,8 +486,27 @@ begin
                 else a.r + make_interval(days => 7 * (floor(extract(epoch from now() - a.r) / 604800)::int + 1)) end resets_at
     from anchor a
   ),
+  win1 as (
+    select w.*, coalesce(w.resets_at - interval '7 days', now() - interval '7 days') base_start from win w
+  ),
+  drops as (     -- weekly % fell sharply inside this week: a reset in the middle of the
+                 -- week (e.g. a free reset) that kept the old "resets_at" time
+    select w.org_uuid, max(h.captured_at - (h.captured_at - h.prev_at) / 2) drop_at
+    from win1 w
+    join lateral (
+      select captured_at,
+             (buckets #>> '{seven_day,pct}')::numeric pct,
+             lag(captured_at) over (partition by source order by captured_at) prev_at,
+             lag((buckets #>> '{seven_day,pct}')::numeric) over (partition by source order by captured_at) prev_pct
+      from public.plan_limit_history
+      where org_uuid = w.org_uuid and captured_at >= w.base_start
+        and jsonb_typeof(buckets #> '{seven_day,pct}') = 'number'
+    ) h on h.prev_pct - h.pct >= 10
+    group by w.org_uuid
+  ),
   win2 as (
-    select w.*, coalesce(w.resets_at - interval '7 days', now() - interval '7 days') week_start from win w
+    select w.*, greatest(w.base_start, d.drop_at) week_start
+    from win1 w left join drops d using (org_uuid)
   ),
   ev as (
     select w.org_uuid, e.device_id, e.model, e.ts, e.input_tokens i, e.output_tokens o, e.cache_write cw, e.cache_read cr
@@ -782,6 +823,7 @@ end $$;
 revoke all on function public._hash_token(text)        from public, anon, authenticated;
 revoke all on function public._new_token()             from public, anon, authenticated;
 revoke all on function public._ts(text)                from public, anon, authenticated;
+revoke all on function public._norm_buckets(jsonb)     from public, anon, authenticated;
 revoke all on function public._assert_admin()          from public, anon, authenticated;
 revoke all on function public.is_admin()               from public, anon, authenticated;
 revoke all on function public.ingest(text, jsonb)      from public, anon, authenticated;

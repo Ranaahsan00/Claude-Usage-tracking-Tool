@@ -143,6 +143,32 @@ ok(Number(acctFiltered.totals.requests) === 0, 'account filter isolates usage of
   await db.query('delete from plan_limit_history where org_uuid = $1', [ORG]);
 }
 
+// a free reset in the middle of the week (the % drops, the reset time stays): the week restarts there
+{
+  const ORG = 'org-free-reset';
+  const H = 3600e3, now = Date.now(), reset = new Date(now + 26 * H);
+  const send = (agoH, pct, ms = 0) => db.query(`select public.ingest($1, $2::jsonb)`, [dev.token, JSON.stringify({ limits: [{
+    org: ORG, source: 'oauth', t: new Date(now - agoH * H).toISOString(),
+    buckets: { seven_day: { pct, resets_at: new Date(reset.getTime() + ms).toISOString() } } }] })]);
+  const histN = async () => Number((await db.query('select count(*) n from plan_limit_history where org_uuid = $1', [ORG])).rows[0].n);
+  const weekStart = async () => {
+    const plan = (await db.query('select public._plan_breakdown() p')).rows[0].p;
+    return Date.parse(plan.find((p) => p.org_uuid === ORG).week_start);
+  };
+  await send(100, 40);
+  const normal = await weekStart();
+  ok(Math.abs(normal - (reset.getTime() - 7 * 24 * H)) < 60e3, 'normal week starts 7 days before the reset time');
+  await send(30, 100); await send(29.5, 100, 137); await send(29, 100, 912);
+  ok(await histN() === 2, 'same reading with different milliseconds in resets_at is stored once in history');
+  await send(28, 2);
+  const ws = await weekStart();
+  ok(Math.abs(ws - (now - 29 * H)) < 5 * 60e3, `after a free reset (100% → 2%) the week restarts at the drop (${new Date(ws).toISOString()})`);
+  await send(1, 11);
+  ok(Math.abs((await weekStart()) - ws) < 60e3, 'normal use after the reset does not move the week start');
+  await db.query('delete from plan_limits where org_uuid = $1', [ORG]);
+  await db.query('delete from plan_limit_history where org_uuid = $1', [ORG]);
+}
+
 // self-join: employee asks with a secret, admin approves, the secret becomes the device token
 {
   const { anonRpc } = require(path.join(ROOT, 'src/main/api.js'));
