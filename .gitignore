@@ -9,3 +9,6 @@ scripts/video/shots/
 scripts/video/shots-sunset/
 scripts/video/vo/
 .claude/
+mobile/build/
+build/mobile-release.jks
+build/mobile-release.pass

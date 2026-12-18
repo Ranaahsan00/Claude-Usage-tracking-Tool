@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Claude Usage Admin</title>
+<style>
+  :root {
+    --bg: #eef3f1; --card: #ffffff; --ink: #14302b; --muted: #5f7a73; --rule: #dbe6e2;
+    --brand: #0f5b4c; --brand-2: #138a6e; --good: #1f9d6b; --bad: #d23f5b; --warn: #e3922b;
+    --shadow: 0 10px 24px -14px rgba(10, 50, 40, .45);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { min-height: 100vh; padding-bottom: 76px; }
+  header { position: sticky; top: 0; z-index: 5; background: linear-gradient(135deg, var(--brand), var(--brand-2)); color: #fff; padding: 16px 16px 14px; box-shadow: 0 6px 18px -10px rgba(0, 0, 0, .5); }
+  header .row { display: flex; align-items: center; gap: 12px; }
+  .logo { width: 38px; height: 38px; border-radius: 11px; background: linear-gradient(160deg, #e8506c, #8f1430); display: grid; place-items: center; box-shadow: 0 6px 12px -6px rgba(0,0,0,.5); flex: none; }
+  .logo i { width: 20px; height: 20px; border-radius: 50%; border: 3.5px solid #fff; border-bottom-color: transparent; position: relative; display: block; }
+  .logo i::after { content: ''; position: absolute; width: 6px; height: 6px; border-radius: 50%; background: #c7d66a; left: 3.5px; top: 3.5px; }
+  header h1 { font-size: 17px; margin: 0; line-height: 1.2; }
+  header small { opacity: .8; font-size: 12.5px; }
+  header .sp { flex: 1; }
+  .icon-btn { background: rgba(255,255,255,.16); border: 0; color: #fff; width: 38px; height: 38px; border-radius: 12px; font-size: 18px; }
+  main { padding: 14px; max-width: 640px; margin: 0 auto; }
+  .card { background: var(--card); border-radius: 18px; padding: 16px; margin-bottom: 12px; box-shadow: var(--shadow); border: 1px solid var(--rule); }
+  .card h2 { font-size: 15px; margin: 0 0 10px; }
+  label { display: block; font-size: 12.5px; font-weight: 700; color: var(--muted); margin: 12px 0 5px; }
+  input[type=text], input[type=email], input[type=password], input[type=url] { width: 100%; font: inherit; padding: 12px 13px; border-radius: 12px; border: 1px solid var(--rule); background: #f7faf9; color: var(--ink); }
+  input:focus { outline: 2px solid var(--brand-2); border-color: transparent; }
+  .btn { font: inherit; font-weight: 700; border: 0; border-radius: 12px; padding: 12px 16px; background: #e7eeeb; color: var(--ink); }
+  .btn.primary { background: linear-gradient(180deg, #19a27f, #0f7a60); color: #fff; box-shadow: 0 8px 16px -10px rgba(15, 122, 96, .9); }
+  .btn.danger { background: #fbe9ec; color: var(--bad); }
+  .btn.block { width: 100%; margin-top: 16px; padding: 14px; }
+  .btn:disabled { opacity: .55; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .err { background: #fdecef; color: #a32541; border-radius: 12px; padding: 10px 12px; margin-top: 12px; font-size: 13.5px; }
+  details summary { color: var(--muted); font-size: 13px; margin-top: 14px; }
+  .switch-row { display: flex; align-items: center; gap: 12px; }
+  .switch-row .grow { flex: 1; }
+  .switch { position: relative; width: 50px; height: 30px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; background: #c9d6d2; border-radius: 30px; transition: .2s; }
+  .switch span::before { content: ''; position: absolute; width: 24px; height: 24px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .2s; box-shadow: 0 2px 4px rgba(0,0,0,.25); }
+  .switch input:checked + span { background: var(--brand-2); }
+  .switch input:checked + span::before { transform: translateX(20px); }
+  .req { display: grid; grid-template-columns: 44px 1fr; gap: 12px; align-items: start; }
+  .av { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 15px; background: linear-gradient(160deg, #a66bd6, #6b2fa0); }
+  .req .name { font-size: 16px; font-weight: 800; padding: 6px 9px; margin: -6px 0 2px -9px; border: 1px dashed transparent; border-radius: 10px; background: transparent; width: calc(100% + 9px); }
+  .req .name:focus { border-color: var(--rule); background: #f7faf9; outline: none; }
+  .req .acts { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; margin-top: 12px; }
+  .pill { display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 20px; background: #e7eeeb; color: var(--muted); }
+  .pill.good { background: #e2f5ec; color: var(--good); }
+  .pill.bad { background: #fbe9ec; color: var(--bad); }
+  .empty { text-align: center; padding: 26px 10px; color: var(--muted); }
+  .empty b { display: block; font-size: 30px; margin-bottom: 6px; }
+  .list-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--rule); }
+  .list-row:first-of-type { border-top: 0; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #b9c6c2; flex: none; }
+  .dot.on { background: var(--good); box-shadow: 0 0 0 4px #d7f1e5; }
+  .list-row .grow { flex: 1; min-width: 0; }
+  .list-row .grow b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar { height: 12px; border-radius: 12px; background: #e3ebe8; overflow: hidden; margin: 8px 0 4px; box-shadow: inset 0 1px 3px rgba(0,0,0,.12); }
+  .bar i { display: block; height: 100%; border-radius: 12px; background: linear-gradient(180deg, #2dbb93, #0f7a60); }
+  .bar i.hot { background: linear-gradient(180deg, #f0708a, #c62d4e); }
+  .lim-top { display: flex; align-items: baseline; gap: 8px; }
+  .lim-top b { font-size: 26px; }
+  nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; background: #fff; border-top: 1px solid var(--rule); padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); z-index: 6; }
+  nav button { flex: 1; background: none; border: 0; font: inherit; font-size: 12.5px; font-weight: 700; color: var(--muted); padding: 8px 0; border-radius: 12px; position: relative; }
+  nav button.on { color: var(--brand); background: #e5f2ee; }
+  nav .badge { position: absolute; top: 2px; left: calc(50% + 12px); background: var(--bad); color: #fff; font-size: 11px; min-width: 18px; height: 18px; border-radius: 9px; display: grid; place-items: center; padding: 0 5px; }
+  nav .ic { display: block; font-size: 19px; line-height: 1.1; }
+  .toast { position: fixed; left: 14px; right: 14px; bottom: 86px; background: #12312b; color: #fff; padding: 13px 15px; border-radius: 14px; font-size: 14px; box-shadow: var(--shadow); transform: translateY(20px); opacity: 0; transition: .25s; pointer-events: none; z-index: 9; }
+  .toast.show { transform: none; opacity: 1; }
+  .hidden { display: none !important; }
+  .spin { display: inline-block; width: 16px; height: 16px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: s .8s linear infinite; vertical-align: -3px; }
+  @keyframes s { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <div class="logo"><i></i></div>
+    <div><h1>Claude Usage Admin</h1><small id="who">Approve your team from your phone</small></div>
+    <div class="sp"></div>
+    <button class="icon-btn hidden" id="refresh" aria-label="Refresh">↻</button>
+  </div>
+</header>
+
+<main>
+  <!-- sign in -->
+  <section id="v-login" class="hidden">
+    <div class="card">
+      <h2>Sign in as the owner</h2>
+      <p class="muted">Use the same admin email and password as on the desktop dashboard. Your password is never saved on the phone.</p>
+      <form id="login-form">
+        <label>Email<input type="email" id="email" autocomplete="username" required /></label>
+        <label>Password<input type="password" id="password" autocomplete="current-password" required /></label>
+        <details id="srv-box">
+          <summary>Server</summary>
+          <label>Supabase project URL<input type="url" id="srv-url" placeholder="https://xxxx.supabase.co" /></label>
+          <label>Publishable key<input type="text" id="srv-key" placeholder="sb_publishable_…" /></label>
+        </details>
+        <button class="btn primary block" id="login-btn">Sign in</button>
+        <div class="err hidden" id="login-err"></div>
+      </form>
+    </div>
+  </section>
+
+  <!-- join requests -->
+  <section id="v-requests" class="hidden">
+    <div class="card switch-row">
+      <div class="grow"><b>Allow new requests</b><div class="muted">Off: nobody can ask to join</div></div>
+      <label class="switch"><input type="checkbox" id="join-open" /><span></span></label>
+    </div>
+    <div id="pending"></div>
+    <div class="card hidden" id="recent-card"><h2>Last 2 days</h2><div id="recent"></div></div>
+  </section>
+
+  <!-- team status -->
+  <section id="v-team" class="hidden">
+    <div id="limits"></div>
+    <div class="card"><h2>Laptops</h2><div id="devices"><div class="muted">Loading…</div></div></div>
+  </section>
+
+  <!-- settings -->
+  <section id="v-more" class="hidden">
+    <div class="card">
+      <h2>Account</h2>
+      <p class="muted" id="acct-line"></p>
+      <p class="muted">The app checks for new join requests about every 15 minutes in the background and shows a notification. Open it to see requests right away.</p>
+      <button class="btn danger block" id="logout">Sign out</button>
+    </div>
+  </section>
+</main>
+
+<nav id="tabs" class="hidden">
+  <button data-tab="requests" class="on"><span class="ic">✋</span>Requests<span class="badge hidden" id="badge">0</span></button>
+  <button data-tab="team"><span class="ic">📊</span>Team</button>
+  <button data-tab="more"><span class="ic">⚙</span>Settings</button>
+</nav>
+<div class="toast" id="toast"></div>
+
+<script src="config.js" onerror="window.CUT_CONFIG = window.CUT_CONFIG || {}"></script>
+<script src="app.js"></script>
+</body>
+</html>
