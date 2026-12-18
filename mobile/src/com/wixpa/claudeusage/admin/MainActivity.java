@@ -72,7 +72,12 @@ public class MainActivity extends Activity {
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
-        PollJob.schedule(this);
+        try {
+            PollJob.schedule(this);
+        } catch (RuntimeException e) {
+            // a phone that refuses background jobs must not stop the app from opening
+            android.util.Log.w("UsageAdmin", "could not schedule the request check", e);
+        }
     }
 
     @Override

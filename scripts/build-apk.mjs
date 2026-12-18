@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MOB = path.join(ROOT, 'mobile');
 const OUT = path.join(MOB, 'build');
-const VERSION = '1.0.0', VERSION_CODE = '1';
+const VERSION = '1.0.1', VERSION_CODE = '2';
 const APK = path.join(ROOT, 'dist', `Claude-Usage-Admin-${VERSION}.apk`);
 
 const SDK = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || path.join(process.env.LOCALAPPDATA || '', 'Android', 'Sdk');

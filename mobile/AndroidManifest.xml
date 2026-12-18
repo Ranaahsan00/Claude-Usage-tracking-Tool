@@ -3,6 +3,8 @@
     package="com.wixpa.claudeusage.admin">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- required by JobScheduler for jobs that wait for a network -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
