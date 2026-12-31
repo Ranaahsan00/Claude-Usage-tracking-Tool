@@ -1,10 +1,13 @@
 'use strict';
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, safeStorage, utilityProcess, shell, clipboard, net, powerMonitor } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, safeStorage, utilityProcess, shell, clipboard, net, powerMonitor, desktopCapturer } = require('electron');
 const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
 const { AdminClient, testDevice, baseUrl, anonRpc } = require('./api');
+const { DEV } = require('../shared/signed');
 const guard = require('./guard');
+const updater = require('./updater');
+const VERSION = require('../../package.json').version;   // may be newer than the installed program (automatic update)
 
 const ROOT = path.join(__dirname, '..', '..');
 const ICON = path.join(ROOT, 'build', 'icon.png');
@@ -20,6 +23,7 @@ let agent = null;
 let agentStatus = null;
 let admin = null;
 let quitting = false;
+const STARTED = Date.now();
 let config = {};
 let guardState = { autostart: null, watchdog: null, backup: null, checked_at: null };
 
@@ -124,6 +128,7 @@ async function startAgent() {
       if (proc !== agent) return;
       if (m && m.type === 'status') {
         agentStatus = m.status;
+        if (m.status.last_sync_at && Date.now() - STARTED > (DEV ? 5e3 : 90e3)) updater.markGood();
         updateTray();
         if (win && !win.isDestroyed()) win.webContents.send('agent-status', agentStatus);
       }
@@ -185,6 +190,27 @@ function watchConnectivity() {
   for (const ev of ['resume', 'unlock-screen', 'user-did-become-active']) {
     try { powerMonitor.on(ev, () => setTimeout(syncNow, 2000)); } catch { /* not on this OS */ }
   }
+}
+
+// Is somebody at this computer, and is claude.ai in front in a browser? Only yes/no
+// leaves this function: window titles are looked at here and forgotten.
+const BROWSER = /(?:^|[\s|\u2013\u2014-])Claude(?: Code)?(?: and \d+ more pages?)?\s+[-\u2013\u2014]\s+(?:Google Chrome|Mozilla Firefox|Brave|Opera|Vivaldi|Chromium|(?:[^-\u2013\u2014]{1,30}\s+[-\u2013\u2014]\s+)?Microsoft\W*Edge)\s*$/i;
+const isClaudeTab = (t) => BROWSER.test(t) && !/\bsearch\b/i.test(t);
+function watchPresence() {
+  let running = false;
+  setInterval(async () => {
+    if (!agent || running) return;
+    running = true;
+    try {
+      const idleMs = powerMonitor.getSystemIdleTime() * 1000;
+      let web = false;
+      if (process.platform === 'win32' && idleMs < 60e3) {
+        const w = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false });
+        web = !!(w[0] && isClaudeTab(w[0].name || ''));   // the first one is the window in front
+      }
+      if (agent) agent.postMessage({ type: 'presence', idleMs, web });
+    } catch { /* try again */ } finally { running = false; }
+  }, 20e3);
 }
 
 function stopAgent() {
@@ -292,15 +318,8 @@ function publicState() {
     admin: admin ? { email: admin.session && admin.session.email, serverUrl: admin.url } : null,
     agent: agentStatus,
     oauthLimits: config.oauthLimits !== false,
-    version: app.getVersion(),
-    autoStart: guard.autoStartEnabled(),
-    platform: process.platform,
-    publisher: PUBLISHER,
-    team: !!teamConfig(),
-    teamName: (teamConfig() || {}).n || '',
-    join: config.join ? { name: config.join.name, status: config.join.status, at: config.join.at } : null,
-    guard: guardState,
-    locked: isEmployeeMode() && !isDisconnected(),
+    version: VERSION,
+    update: updater.status(),
   };
 }
 
@@ -398,9 +417,19 @@ function registerIpc() {
     return publicState();
   });
 
-  handle('overview', async (args) => requireAdmin().rpc('admin_overview', {
-    p_from: args.from, p_to: args.to, p_account: args.account || null, p_tz: args.tz || 'UTC',
+  handle('overview', async (args) => {
+    const q = { p_from: args.from, p_to: args.to, p_account: args.account || null, p_tz: args.tz || 'UTC' };
+    try { return await requireAdmin().rpc('admin_overview', { ...q, p_plan_week: !!args.planWeek }); } catch (e) {
+      if (!/admin_overview|p_plan_week/.test(e.message)) throw e;
+      return { ...(await requireAdmin().rpc('admin_overview', q)), old_database: true };   // the new schema.sql was not run yet
+    }
+  });
+  handle('prompts', async (a) => requireAdmin().rpc('admin_prompts', {
+    p_from: a.from, p_to: a.to, p_device: a.device || null, p_account: a.account || null, p_q: a.q || null, p_before: a.before || null, p_limit: a.limit || 100,
   }));
+  handle('set-setting', async ({ key, value }) => requireAdmin().rpc('admin_set_setting', { p_key: key, p_value: value }));
+  handle('check-update', async () => updater.check());
+  handle('install-update', () => { requireAdmin(); return updater.installNow(); });
 
   handle('session-detail', async (args) => requireAdmin().rpc('admin_session_detail', {
     p_session_id: String(args.id || ''), p_tz: args.tz || 'UTC',
@@ -461,7 +490,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', (_e, argv) => { if (!argv.includes('--hidden')) createWindow(true); else syncNow(); });
   app.whenReady().then(async () => {
     app.setAppUserModelId('com.claude-usage-tracker.app');
-    if (IS_MAC) app.setAboutPanelOptions({ applicationName: 'Claude Usage Tracker', applicationVersion: app.getVersion(), copyright: '© ' + new Date().getFullYear() + ' ' + PUBLISHER });
+    if (IS_MAC) app.setAboutPanelOptions({ applicationName: 'Claude Usage Tracker', applicationVersion: VERSION, copyright: '© ' + new Date().getFullYear() + ' ' + PUBLISHER });
     loadConfig();
     await restoreFromBackup();
     await restoreAdmin();
@@ -471,6 +500,12 @@ if (!app.requestSingleInstanceLock()) {
     createWindow(!(START_HIDDEN && config.deviceToken));
     if (config.join && config.join.status === 'pending') startJoinPolling();
     watchConnectivity();
+    watchPresence();
+    updater.start({
+      policy: () => agentStatus && agentStatus.policy, isOwner: () => !!admin,
+      windowOpen: () => !!(win && !win.isDestroyed() && win.isVisible()),
+      beforeRestart: () => { quitting = true; stopAgent(); if (tray) tray.destroy(); },
+    });
     runGuard();
     setInterval(runGuard, 10 * 60 * 1000);
   });

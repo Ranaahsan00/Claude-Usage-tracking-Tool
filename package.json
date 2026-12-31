@@ -1,12 +1,12 @@
 {
   "name": "claude-usage-tracker",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Tracks Claude Code / Claude desktop usage of every team laptop and shows who uses the shared plan.",
-  "main": "src/main/main.js",
+  "main": "src/boot.js",
   "scripts": {
     "start": "electron .",
     "dry-run": "node scripts/dry-run.js",
-    "test": "node scripts/test-db.mjs",
+    "test": "node scripts/test-db.mjs && node scripts/test-cloud.mjs",
     "mock-server": "node scripts/mock-supabase.mjs",
     "demo": "node scripts/serve-demo.js",
     "icons": "node scripts/make-icons.js",
@@ -16,7 +16,8 @@
     "dist:linux": "electron-builder --linux dir --x64 && node scripts/build-linux.mjs",
     "dist:mac-zip": "node scripts/build-mac.mjs",
     "dist:all": "npm run dist:win && npm run dist:linux && npm run dist:mac-zip",
-    "video": "electron scripts/video/record.js && node scripts/video/remux.mjs dist/Claude-Usage-Tracker-promo.mp4 dist/Claude-Usage-Tracker-promo-final.mp4"
+    "video": "electron scripts/video/record.js && node scripts/video/remux.mjs dist/Claude-Usage-Tracker-promo.mp4 dist/Claude-Usage-Tracker-promo-final.mp4",
+    "publish-update": "node scripts/publish-update.mjs"
   },
   "author": {
     "name": "Wixpa Products"

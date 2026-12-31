@@ -12,7 +12,7 @@ const PALETTE_PEOPLE = {
   royal: ['#6a3fe0', '#e0a32a', '#a21caf', '#3f8fe0', '#d0761a', '#7e4ae0', '#1fa38b', '#d6336c', '#c4a1ff', '#9a6a0c', '#3f3fbf', '#e879f9'],
   graphite: ['#79b31f', '#2b86c5', '#e3a325', '#e5484d', '#8a96a6', '#5f9a17', '#7dd3fc', '#c75a12', '#4a5360', '#b5e86b', '#1c5aa8', '#a3aab2'],
 };
-const COLORS = new Proxy([], { get: (_, k) => (PALETTE_PEOPLE[document.documentElement.dataset.theme] || PALETTE_PEOPLE.teal)[k] });
+const COLORS = new Proxy([], { get: (_, k) => (PALETTE_PEOPLE[document.documentElement.dataset.theme] || PALETTE_PEOPLE.sunset)[k] });
 const PALETTE_MODELS = {
   crimson: { fable: '#b0153a', mythos: '#7a0c26', opus: '#66771f', sonnet: '#2f5d7c', haiku: '#c98a12' },
   teal: { fable: '#f07c2a', mythos: '#c75a12', opus: '#1f9e8f', sonnet: '#2f6fd6', haiku: '#5bb36b' },
@@ -29,7 +29,7 @@ const PALETTES = [
   { id: 'crimson', name: 'Crimson, olive & white', sw: 'linear-gradient(135deg, #b0233f, #6e0c24 45%, #4b5a16)' },
   { id: 'graphite', name: 'Graphite & lime', sw: 'linear-gradient(135deg, #c6f36b, #4b5563 40%, #0e0f11)' },
 ];
-const MODEL_COLORS = new Proxy({}, { get: (_, k) => (PALETTE_MODELS[document.documentElement.dataset.theme] || PALETTE_MODELS.crimson)[k] });
+const MODEL_COLORS = new Proxy({}, { get: (_, k) => (PALETTE_MODELS[document.documentElement.dataset.theme] || PALETTE_MODELS.sunset)[k] });
 const REFRESH_MS = 10000;
 
 const S = {
@@ -43,9 +43,9 @@ function localSet(k, v) { try { localStorage.setItem('cut.' + k, v); } catch { /
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 // theme: light (white) by default, dark, or follow Windows
-// the colours of the reference design are the default
-S.theme = localGet('palette', 'teal');
-if (!PALETTES.some((x) => x.id === S.theme)) S.theme = 'teal';
+// Sunset is the default
+S.theme = localGet('palette', 'sunset');
+if (!PALETTES.some((x) => x.id === S.theme)) S.theme = 'sunset';
 const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
   const t = S.theme;
@@ -85,10 +85,14 @@ function fmtCost(n) {
   return '$' + n.toLocaleString(undefined, { minimumFractionDigits: n < 100 ? 2 : 0, maximumFractionDigits: n < 100 ? 2 : 0 });
 }
 // usage is weighted by model price internally; shown as % of a weekly limit
-function fmtLimit(w) {
+function fmtLimit(w, rate) {
   w = Number(w) || 0;
-  if (S.limitRate == null) return S.metricTotal ? fmtPct((w / S.metricTotal) * 100) + ' of period' : '—';
-  const x = w * S.limitRate;
+  if (rate == null) rate = S.limitRate;
+  if (rate == null) return S.metricTotal ? fmtPct((w / S.metricTotal) * 100) + ' of period' : '—';
+  return fmtSmall(w * rate);
+}
+function fmtSmall(x) {
+  x = Number(x) || 0;
   if (!x) return '0%';
   if (x < 0.01) return '<0.01%';
   return (x < 1 ? x.toFixed(2) : x < 10 ? x.toFixed(1) : String(Math.round(x))) + '%';
@@ -204,7 +208,7 @@ function renderJoin() {
   const el = $('#join-card');
   if (!el || !S.st) return;
   const st = S.st, j = st.join, a = st.agent;
-  const privacy = '<p class="muted small fine">Only times, models and token counts are uploaded — never chat content or chat names.</p>';
+  const privacy = '<p class="muted small fine">Your admin can see your Claude Code prompts, times, models and token counts, and when a cloud session was open. What Claude answers is never uploaded.</p>';
   const codeBox = `<details class="alt" ${st.team ? '' : 'open'}><summary>I have a setup code from the admin</summary>
       <label>Setup code<textarea id="setup-code" rows="3" placeholder="CUT1.eyJ1Ijoi…" spellcheck="false"></textarea></label>
       <button class="btn" id="btn-apply-code">Connect with code</button><p class="err" id="setup-code-err"></p></details>`;
@@ -278,7 +282,7 @@ document.addEventListener('click', (e) => {
 });
 
 // ---------------- admin chrome ----------------
-const TAB_TITLES = { overview: 'Overview', sessions: 'Sessions', team: 'Team & devices', local: 'This computer', settings: 'Settings' };
+const TAB_TITLES = { overview: 'Overview', sessions: 'Sessions', prompts: 'Prompts', team: 'Team & devices', local: 'This computer', settings: 'Settings' };
 function selectTab(tab) {
   S.tab = tab;
   $('#page-title').textContent = TAB_TITLES[tab] || '';
@@ -286,7 +290,8 @@ function selectTab(tab) {
   $('#view-admin').dataset.tab = tab;
   for (const b of $$('#tabs button')) b.classList.toggle('active', b.dataset.tab === tab);
   for (const p of $$('.tab-pane')) p.classList.toggle('hidden', p.id !== 'pane-' + tab);
-  $('#toolbar').classList.toggle('hidden', !['overview', 'sessions'].includes(tab));
+  $('#toolbar').classList.toggle('hidden', !['overview', 'sessions', 'prompts'].includes(tab));
+  if (tab === 'prompts') loadPrompts(true);
   if (tab === 'local') renderLocal();
   if (tab === 'settings') renderSettings();
   if (tab === 'team' || tab === 'overview' || tab === 'sessions') renderAll();
@@ -326,14 +331,11 @@ function rangeBounds() {
       const t = $('#f-to').value ? addDays(new Date($('#f-to').value + 'T00:00'), 1) : tomorrow;
       return { from: f, to: t, label: 'Custom range' };
     }
-    case 'planweek': {
-      const W = 7 * 864e5;
-      if (S.weekAnchor) {
-        const k = Math.floor((Date.now() - S.weekAnchor) / W);
-        const from = new Date(S.weekAnchor + k * W);
-        return { from, to: new Date(from.getTime() + W), label: `Plan week: ${fmtDT(from)} → ${fmtDT(from.getTime() + W)}`, plan: true };
-      }
-      return { from: new Date(Date.now() - W), to: new Date(Date.now() + 60000), label: 'Last 7×24 h (weekly reset time not known yet)', plan: true };
+    case 'planweek': {   // the server counts every account from its own reset
+      const own = ((S.data && S.data.plan) || []).filter((p) => !S.account || (p.accounts || []).includes(S.account));
+      const one = own.length === 1 ? own[0] : null;
+      return { from: new Date(Date.now() - 7 * 864e5), to: new Date(Date.now() + 60000), plan: true,
+        label: one && one.reset_known ? `Plan week: ${fmtDT(one.week_start)} → ${fmtDT(one.resets_at)}` : 'Plan week: every Claude account counted from its own last reset' };
     }
     default: return { from: today, to: tomorrow, label: 'Today' };
   }
@@ -393,19 +395,20 @@ $('#btn-team-code') && ($('#btn-team-code').onclick = async () => {
 
 async function refresh(force) {
   if (S.inflight || (!force && document.hidden)) return;
-  if (!force && !['overview', 'sessions', 'team'].includes(S.tab)) return;
+  if (!force && !['overview', 'sessions', 'prompts', 'team'].includes(S.tab)) return;
   S.inflight = true;
   const b = rangeBounds();
   try {
     const data = await bridge.overview({
-      from: b.from.toISOString(), to: b.to.toISOString(), account: S.account || null,
+      from: b.from.toISOString(), to: b.to.toISOString(), account: S.account || null, planWeek: !!b.plan,
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
     S.data = data; S.lastOk = Date.now(); S.lastErr = null;
     loadRequests();
     learnWeekAnchor(data);
-    $('#range-label').textContent = b.label;
+    $('#range-label').textContent = rangeBounds().label;
     renderAll();
+    if (S.tab === 'prompts') loadPrompts(false);
   } catch (e) {
     S.lastErr = e.message;
     if (/sign-in required|not signed in|refresh token|invalid.*grant/i.test(e.message)) { S.st = await bridge.state(); route(); }
@@ -461,8 +464,8 @@ function renderAll() {
   renderCal();
   if (!S.data) return;
   S.pm = planModel();
-  const rates = S.pm.map((x) => x.rate).filter((x) => x != null);
-  S.limitRate = rates.length ? Math.min(...rates) : null;
+  const rates = S.pm.filter((x) => x.rate != null).sort((a, b) => b.wTot - a.wTot);
+  S.limitRate = rates.length ? Math.max(...rates.filter((x) => x.tier === rates[0].tier).map((x) => x.rate)) : null;
   S.metricTotal = Number((S.data.totals || {}).cost) || 0;
   renderAccountsFilter();
   if (S.tab === 'overview') renderOverview();
@@ -510,6 +513,19 @@ function latestLimits() {
 // for everyone; whatever is left of an account's % is shown as "not tracked".
 function planModel() {
   const plan = (S.data && S.data.plan) || [];
+  if (plan.length && plan[0].by_device && 'untracked' in plan[0]) return plan.map((p) => {   // worked out by the database (1.7+)
+    const cloud = {};
+    for (const c of p.cloud || []) {
+      const x = (cloud[c.device_id] = cloud[c.device_id] || { pct: 0, secs: 0, web: 0, n: 0 });
+      x.pct += Number(c.pct) || 0; if (c.kind === 'web') x.web += Number(c.secs) || 0; else { x.secs += Number(c.secs) || 0; x.n += 1; }
+    }
+    const devs = (p.by_device || []).map((d) => ({ ...d, local: Number(d.of_limit) || 0, cl: cloud[d.device_id] }));
+    for (const id of Object.keys(cloud)) if (!devs.some((d) => d.device_id === id) && cloud[id].pct >= 0.05) devs.push({ device_id: id, cost: 0, fable_cost: 0, requests: 0, tokens: 0, last_ts: null, local: 0, cl: cloud[id] });
+    for (const d of devs) d.ofLimit = d.local + (d.cl ? d.cl.pct : 0);
+    const now = p.now == null ? null : Number(p.now);
+    return { ...p, cap: p.captured_at ? Date.parse(p.captured_at) : null, inWeek: !!p.in_week, wTot: Number(p.weight_total) || 0, rate: p.rate == null ? null : Number(p.rate),
+      now, est: now != null && !p.fresh && (!p.in_week || Math.abs(now - Number(p.pct)) > 0.05), devs, untracked: Number(p.untracked) || 0, server: true };
+  });
   const am = accountMap();
   const tierOf = (p) => { for (const a of p.accounts || []) if (am[a] && am[a].plan_tier) return am[a].plan_tier; return ''; };
   const rows = plan.map((p) => {
@@ -670,6 +686,7 @@ function renderOverview() {
   const orgs = new Set(lim.map((l) => l.org));
   const orgLabel = (org) => { const a = Object.values(am).find((x) => x.org_uuid === org); return a ? (a.email || a.org_name || '') : ''; };
   const dial = (pct, cls, big, unit) => `<div class="dial">${gaugeSvg(pct, cls)}<div class="dial-c"><div class="dv">${big}${unit ? '<small>' + unit + '</small>' : ''}</div></div></div>`;
+  $('#db-old').classList.toggle('hidden', !d.old_database);
   $('#limits').innerHTML = lim.length ? lim.map((l) => {
     const p = l.k === 'seven_day' ? planFor(pm, l.org) : null;
     const useEst = p && p.now != null && (p.est || !p.inWeek);
@@ -756,7 +773,7 @@ function renderPlanSplit(dm, am, pm) {
       const reading = p.pct == null ? 'No limit reading yet'
         : p.inWeek ? `Last reading ${fmtPct(Number(p.pct))} · ${fmtAgo(p.captured_at)} · ${src}${p.est ? ' + usage since' : ''}`
           : `Last reading was before this week's reset (${fmtAgo(p.captured_at)})`;
-      const devs = p.devs.slice().sort((a, b) => b.cost - a.cost);
+      const devs = p.devs.slice().sort((a, b) => b.ofLimit - a.ofLimit || b.cost - a.cost);
       const onAcct = (S.data.devices || []).filter((x) => !x.revoked_at && (p.accounts || []).includes(x.account_uuid));
       const now = p.now;
       const parts = devs.map((x) => ({ v: x.ofLimit, color: (dm[x.device_id] || {}).color || '#999' }))
@@ -771,14 +788,17 @@ function renderPlanSplit(dm, am, pm) {
         const dv = dm[x.device_id] || {};
         const part = now ? (x.ofLimit / now) * 100 : 0;
         const fab = Number(x.cost) ? fmtPct((Number(x.fable_cost) / Number(x.cost)) * 100) : '—';
-        return row(true, esc(devName(dm, x.device_id)), `Fable ${esc(fab)} · ${Number(x.requests).toLocaleString()} responses · ${esc(fmtAgo(x.last_ts))}`,
+        const c = x.cl && x.cl.pct >= 0.05 ? x.cl : null;
+        const how = c ? [c.secs >= 60 ? fmtDur(c.secs * 1000) + ' in cloud sessions' : '', c.web >= 60 ? fmtDur(c.web * 1000) + ' on claude.ai' : ''].filter(Boolean).join(', ') : '';
+        return row(true, esc(devName(dm, x.device_id)) + (c ? ` <span class="pill cloud" title="Estimated: the account's % rose while this person had it open (${esc(how)}) and more than the tracked work explains">cloud ≈ ${esc(fmtPct(c.pct))}</span>` : ''),
+          (x.requests ? `Fable ${esc(fab)} · ${Number(x.requests).toLocaleString()} responses · ${esc(fmtAgo(x.last_ts))}` : 'no local work') + (how ? ` · ${esc(how)}` : ''),
           x.ofLimit == null ? '—' : '≈ ' + esc(fmtPct(x.ofLimit)), part, dv.color || '#999');
-      }).join('') + (p.untracked > 0.05 && now ? row(false, 'Not tracked', 'laptops without the tracker · Chat tab · claude.ai · phone',
+      }).join('') + (p.untracked > 0.05 && now ? row(false, 'Not tracked', p.server ? 'nobody had a cloud session open then: phone, another computer, or the Chat tab' : 'laptops without the tracker · Chat tab · claude.ai · phone',
         '≈ ' + esc(fmtPct(p.untracked)), (p.untracked / now) * 100, 'var(--untracked)', 'untracked-row') : '');
       const hint = !devs.length
         ? `No connected laptop has used this account since its weekly reset. Install the tracker on the laptops that use ${esc(label)} to see who used it.`
         : p.rate == null ? 'Not enough data yet to separate untracked use, so the whole % is split over the tracked laptops.'
-          : p.untracked > 0.05 ? `Install the tracker on every laptop that uses ${esc(label)} to see who the “not tracked” part is.` : '';
+          : p.untracked > 0.05 ? (p.server ? `The “not tracked” part was used on ${esc(label)} while no tracked laptop showed a cloud session: a phone, a private computer, the Chat tab, or a laptop with an older tracker.` : `Install the tracker on every laptop that uses ${esc(label)} to see who the “not tracked” part is.`) : '';
       return `<div class="card plan-card">
         <div class="plan-head h${(ci % 3) + 1}">
           <div><div class="ph-k">Weekly limit</div><div class="ph-t">${esc(label)}</div></div>
@@ -805,7 +825,7 @@ function renderPlanSplit(dm, am, pm) {
         </div>
       </div>`;
     }).join('') + '</div>' +
-    `<p class="muted small plan-note">How this is worked out: every model response is weighted by how heavy its model is (Fable counts about twice Opus). The account whose usage is fully tracked tells how many % of a weekly limit that weight costs; the same plan has the same limit, so each person's % = their weighted usage × that rate. What is left of an account's % was used somewhere the tracker can't see.</p>`;
+    `<p class="muted small plan-note">How this is worked out: every model response is weighted by how heavy its model is (Fable counts about twice Opus). How many % that weight costs is learned from the last 3 weeks of all accounts on the same plan. When an account's % rises by more than the tracked work explains, the difference goes to whoever had a <b>cloud session</b> open at that time (marked “cloud ≈”, an estimate). The rest stays “not tracked”.</p>`;
 }
 
 function renderLeaderboard(dm, am, pm) {
@@ -831,17 +851,19 @@ function renderLeaderboard(dm, am, pm) {
     : 'Share is based on ' + (S.metric === 'cost' ? 'limit used (each model weighted by how heavy it is)' : 'raw tokens');
   const sc = d.session_counts || {};
   const head = `<thead><tr><th>#</th><th>Employee</th><th>Share${grouped ? ' of account' : ''}</th><th class="num" title="≈ % of one weekly limit">${S.metric === 'cost' ? 'Limit used' : 'Tokens'}</th>
-    <th class="num">${S.metric === 'cost' ? 'Tokens' : 'Limit used'}</th><th class="num">Output</th><th class="num">Fable share</th><th>Top models</th>
+    <th class="num">${S.metric === 'cost' ? 'Tokens' : 'Limit used'}</th><th class="num" title="Estimated use in cloud sessions since the account's weekly reset">Cloud this week</th><th class="num">Output</th><th class="num">Fable share</th><th>Top models</th>
     <th class="num">Sessions</th><th>Last active</th><th>Account now</th></tr></thead><tbody>`;
   let body = '';
   for (const k of keys) {
+    const pk = am[k] ? pm.find((x) => x.org_uuid === am[k].org_uuid) : null, rate = pk && pk.rate;
+    const lim = (w) => fmtLimit(w, rate), fm = (n) => (S.metric === 'cost' ? lim(n) : fmtTok(n));
     const list = groups[k].sort((a, b) => metricOf(b) - metricOf(a));
     const total = list.reduce((a, r) => a + metricOf(r), 0);
     if (grouped) {
       const acc = am[k];
       const p = acc ? pm.find((x) => x.org_uuid === acc.org_uuid) : null;
-      body += `<tr class="grp"><td colspan="11"><b>${esc(k ? accountLabel(am, [k]) : 'Unknown / no account')}</b>${acc && acc.plan_tier ? ' <span class="pill">' + esc(tierLabel(acc.plan_tier)) + '</span>' : ''}
-        <span class="muted small"> · ${esc(fmtMetric(total))} in this period${p && p.now != null ? ' · weekly limit ' + (p.est ? '≈ ' : '') + esc(fmtPct(p.now)) + ' used' : ''}</span></td></tr>`;
+      body += `<tr class="grp"><td colspan="12"><b>${esc(k ? accountLabel(am, [k]) : 'Unknown / no account')}</b>${acc && acc.plan_tier ? ' <span class="pill">' + esc(tierLabel(acc.plan_tier)) + '</span>' : ''}
+        <span class="muted small"> · ${esc(fm(total))} in this period${p && p.now != null ? ' · weekly limit ' + (p.est ? '≈ ' : '') + esc(fmtPct(p.now)) + ' used' : ''}</span></td></tr>`;
     }
     body += list.map((r, i) => {
       const dv = dm[r.device_id] || {};
@@ -856,8 +878,9 @@ function renderLeaderboard(dm, am, pm) {
       return `<tr><td class="muted">${i + 1}</td>
         <td><div class="who"><span class="sw" style="background:${dv.color || '#999'}"></span><span class="st ${st}" title="${st === 'on' ? 'online' : st === 'rev' ? 'revoked' : 'offline — last seen ' + esc(fmtAgo(dv.last_seen_at))}"></span>${esc(devName(dm, r.device_id))}</div></td>
         <td><div class="share"><div class="bar"><i style="width:${share.toFixed(1)}%"></i></div><b>${fmtPct(share)}</b></div></td>
-        <td class="num"><b>${esc(fmtMetric(metricOf(r)))}</b></td>
-        <td class="num">${esc(S.metric === 'cost' ? fmtTok(r.tokens) : fmtLimit(r.cost))}</td>
+        <td class="num"><b>${esc(fm(metricOf(r)))}</b></td>
+        <td class="num">${esc(S.metric === 'cost' ? fmtTok(r.tokens) : lim(r.cost))}</td>
+        <td class="num">${((c) => (c && c.pct >= 0.05 ? '≈ ' + esc(fmtPct(c.pct)) : '<span class="muted">—</span>'))(((pk && pk.devs || []).find((x) => x.device_id === r.device_id) || {}).cl)}</td>
         <td class="num">${esc(fmtTok(r.output))}</td>
         <td class="num">${mine ? esc(fmtPct((fab / mine) * 100)) : '—'}</td>
         <td>${models.slice(0, 3).map((m) => pill(m.model)).join('') || '<span class="muted">—</span>'}</td>
@@ -866,7 +889,7 @@ function renderLeaderboard(dm, am, pm) {
         <td class="small">${esc(acc ? acc.email || acc.display_name || '' : '')}</td></tr>`;
     }).join('');
   }
-  $('#leaderboard').innerHTML = head + (body || '<tr><td colspan="11" class="empty">No laptops yet — add employees in “Team &amp; devices”.</td></tr>') + '</tbody>';
+  $('#leaderboard').innerHTML = head + (body || '<tr><td colspan="12" class="empty">No laptops yet — add employees in “Team &amp; devices”.</td></tr>') + '</tbody>';
 }
 
 // person × hour-of-day heat map, office hours unshaded
@@ -1068,9 +1091,10 @@ function renderSessions() {
       <td class="num">${s.prompts ? Number(s.prompts).toLocaleString() : '<span class="muted">—</span>'}</td>
       <td class="num">${Number(s.n || 0).toLocaleString()}</td>
       <td class="num">${s.kind === 'cloud' && !s.tok ? '<span class="muted" title="Cloud sessions run on Anthropic servers; token counts are not available locally">n/a</span>' : esc(fmtTok(s.tok))}</td>
-      <td class="num">${esc(fmtLimit(s.cost))}</td></tr>`).join('')
+      <td class="num">${s.kind === 'cloud' ? ((v) => (v ? '≈ ' + esc(fmtSmall(v)) : '<span class="muted">n/a</span>'))(cloudPct(s.session_id)) : esc(fmtLimit(s.cost))}</td></tr>`).join('')
       : '<tr><td colspan="11" class="empty">No sessions match.</td></tr>') + '</tbody>';
 }
+const cloudPct = (id) => (S.pm || []).reduce((a, p) => a + (p.cloud || []).filter((c) => c.session_id === id).reduce((x, c) => x + Number(c.pct), 0), 0);
 function sessionOff(s) {
   if ((s.hours || []).some((h) => isOffHour(Number(h)))) return true;
   return S.work.offDays.length && [s.first_ts, s.last_ts].some((t) => t && S.work.offDays.includes(new Date(t).getDay()));
@@ -1080,7 +1104,7 @@ $('#sessions').onclick = (e) => {
   if (tr && S.sessionRows) openTimeline(S.sessionRows[Number(tr.dataset.i)]);
 };
 
-// Session timeline: every prompt (time only) and the model responses that followed it.
+// Session timeline: every prompt and the model responses that followed it.
 async function openTimeline(s) {
   const dm = deviceMap();
   const heading = `${s.project || 'Session'} · ${devName(dm, s.device_id)}`;
@@ -1091,7 +1115,8 @@ async function openTimeline(s) {
     $('#m-close').onclick = closeModal; return;
   }
   const calls = (det.calls || []).map((c) => ({ ...c, ts: Date.parse(c.t), cost: Number(c.cost) || 0, tok: Number(c.i) + Number(c.o) + Number(c.cw) + Number(c.cr) }));
-  const prompts = (det.prompts || []).map((p) => Date.parse(p.t)).filter((x) => !isNaN(x));
+  const plist = (det.prompts || []).map((p) => ({ t: Date.parse(p.t), x: p.x })).filter((p) => !isNaN(p.t));
+  const prompts = plist.map((p) => p.t);
   const turns = [];
   if (prompts.length) {
     let j = 0;
@@ -1102,7 +1127,7 @@ async function openTimeline(s) {
       const end = i + 1 < prompts.length ? prompts[i + 1] : Infinity;
       const cs = [];
       while (j < calls.length && calls[j].ts < end) cs.push(calls[j++]);
-      turns.push({ t: p, calls: cs, prompt: true });
+      turns.push({ t: p, calls: cs, prompt: true, x: plist[i].x });
     });
   } else {
     for (const c of calls) {   // no prompt times (older tracker / cloud): group bursts of activity
@@ -1133,7 +1158,7 @@ async function openTimeline(s) {
     }
     html += `<tr class="turn${t.off ? ' offrow' : ''}" data-t="${i}">
       <td class="mono">${esc(fmtTime(t.t, true))}</td>
-      <td>${t.prompt ? 'Prompt' : '<span class="muted">' + (prompts.length ? 'Before first recorded prompt' : 'Activity') + '</span>'}${t.off ? ' ' + offPill : ''}</td>
+      <td class="ptext">${t.prompt ? (t.x ? esc(t.x.length > 220 ? t.x.slice(0, 220) + '…' : t.x) : '<span class="muted">Prompt (text not recorded)</span>') : '<span class="muted">' + (prompts.length ? 'Before first recorded prompt' : 'Activity') + '</span>'}${t.off ? ' ' + offPill : ''}</td>
       <td>${t.models.map(pill).join('') || '<span class="muted">no response</span>'}</td>
       <td class="num">${t.calls.length}</td>
       <td class="num">${t.calls.length ? esc(fmtDur(t.end - t.t)) : '—'}</td>
@@ -1145,10 +1170,10 @@ async function openTimeline(s) {
       <div>Employee</div><div><span class="sw" style="display:inline-block;background:${(dm[s.device_id] || {}).color || '#999'}"></span> ${esc(devName(dm, s.device_id))}</div>
       <div>Project · type</div><div>${esc(s.project || '—')} · ${esc(typeLabel(s.source, s.kind))}</div>
       <div>First → last activity</div><div>${calls.length || prompts.length ? esc(fmtDay(first) + ' ' + fmtTime(first)) + ' → ' + esc(fmtDay(last) + ' ' + fmtTime(last)) : '—'}</div>
-      <div>Prompts</div><div>${prompts.length ? prompts.length.toLocaleString() : '<span class="muted">not recorded (laptop runs an older tracker, or a cloud session)</span>'}${offTurns ? ` · <b class="badtext">${offTurns} outside office hours</b>` : ''}</div>
+      <div>Prompts</div><div>${prompts.length ? prompts.length.toLocaleString() : '<span class="muted">not available: a cloud session keeps its prompts on the servers of Anthropic</span>'}${offTurns ? ` · <b class="badtext">${offTurns} outside office hours</b>` : ''}</div>
       <div>Model responses</div><div>${calls.length.toLocaleString()} · ${esc(fmtTok(totTok))} tokens · ≈ ${esc(fmtLimit(totCost))} of a weekly limit</div>
     </div>
-    <p class="muted small">Times are your local time (${esc(TZ)}). Click a row to see each model response. Prompt text is never collected.</p>
+    <p class="muted small">Times are your local time (${esc(TZ)}). Click a row to see the whole prompt and each model response. Prompts sent before you turned prompt text on have no text.</p>
     <div class="table-wrap tl"><table class="tbl" id="tl"><thead><tr><th>Time</th><th>What</th><th>Models</th><th class="num">Responses</th><th class="num">Took</th><th class="num">Tokens</th><th class="num">Limit used</th></tr></thead>
     <tbody>${html || '<tr><td colspan="7" class="empty">Nothing recorded for this session in the database.</td></tr>'}</tbody></table></div>
     ${turns.length > 3000 ? '<p class="muted small">Showing the first 3,000 entries.</p>' : ''}`;
@@ -1161,9 +1186,46 @@ async function openTimeline(s) {
     const t = S.turns[Number(tr.dataset.t)];
     const inner = t.calls.slice(0, 500).map((c) => `<tr><td class="mono">${esc(fmtTime(c.ts, true))}</td><td>${pill(c.m)}${c.sc ? ' <span class="pill" title="Response inside a subagent">subagent</span>' : ''}</td>
       <td class="num">${esc(fmtTok(Number(c.i) + Number(c.cw)))} in</td><td class="num">${esc(fmtTok(c.o))} out</td><td class="num">${esc(fmtTok(c.cr))} cached</td><td class="num">${esc(fmtLimit(c.cost))}</td></tr>`).join('');
-    tr.insertAdjacentHTML('afterend', `<tr class="calls"><td colspan="7"><table class="tbl sub">${inner || '<tr><td class="empty">No model response after this prompt.</td></tr>'}</table>${t.calls.length > 500 ? '<p class="muted small">First 500 shown.</p>' : ''}</td></tr>`);
+    tr.insertAdjacentHTML('afterend', `<tr class="calls"><td colspan="7">${t.x ? `<div class="pfull">${esc(t.x)}</div>` : ''}<table class="tbl sub">${inner || '<tr><td class="empty">No model response after this prompt.</td></tr>'}</table>${t.calls.length > 500 ? '<p class="muted small">First 500 shown.</p>' : ''}</td></tr>`);
   };
 }
+
+// ---------------- prompts ----------------
+S.pr = { rows: [], more: false, seq: 0 };
+async function loadPrompts(reset, older) {
+  const b = rangeBounds(), seq = ++S.pr.seq;
+  if (reset) { S.pr.rows = []; S.pr.more = false; $('#prompts').innerHTML = '<div class="empty">Loading…</div>'; }
+  if (!older && !reset && S.pr.rows.length > 100) return;        // reading older pages: do not jump back
+  try {
+    const r = await bridge.prompts({ from: b.from.toISOString(), to: b.to.toISOString(), device: $('#p-device').value || null, account: S.account || null,
+      q: $('#p-q').value.trim(), before: older && S.pr.rows.length ? S.pr.rows[S.pr.rows.length - 1].t : null, limit: 100 });
+    if (seq !== S.pr.seq) return;
+    S.pr.rows = older ? S.pr.rows.concat(r.prompts) : r.prompts;
+    S.pr.more = r.prompts.length === 100;
+    renderPrompts();
+  } catch (e) { if (seq === S.pr.seq) $('#prompts').innerHTML = `<div class="empty">${esc(/admin_prompts|function/i.test(e.message) ? 'Update the database first: run the new supabase/schema.sql in Supabase → SQL Editor.' : e.message)}</div>`; }
+}
+function renderPrompts() {
+  const dm = deviceMap(), sel = $('#p-device'), keep = sel.value;
+  sel.innerHTML = '<option value="">Everyone</option>' + ((S.data && S.data.devices) || []).map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
+  sel.value = keep;
+  const open = new Set($$('#prompts .pitem.open').map((x) => x.dataset.id));
+  $('#p-note').textContent = `${S.range === 'planweek' ? 'Last 7 days' : rangeBounds().label}. Newest first. ${((S.data && S.data.settings) || {}).prompt_text === true ? 'Cloud sessions and the Chat tab have no text.' : 'Prompt text is off: turn it on in Settings → Prompt text.'}`;
+  let day = '';
+  $('#prompts').innerHTML = S.pr.rows.map((p) => {
+    const d = fmtDay(p.t), h = d === day ? '' : `<div class="pday">${esc(d)}</div>`; day = d;
+    const pl = (S.pm || []).find((x) => (x.accounts || []).includes(p.a));
+    return `${h}<div class="pitem${open.has(p.id) ? ' open' : ''}" data-id="${esc(p.id)}"><div class="ptime mono">${esc(fmtTime(p.t, true))}</div>
+      <div class="pmain"><div class="pmeta"><span class="sw" style="background:${(dm[p.d] || {}).color || '#999'}"></span><b>${esc(devName(dm, p.d))}</b><span class="muted small">${esc(p.project || '')} · ${esc(typeLabel(p.src, p.kind))}</span>${isOffTime(p.t) ? offPill : ''}</div>
+        <div class="pbody">${p.x ? esc(p.x) : '<span class="muted">text not recorded</span>'}</div></div>
+      <div class="pcost">${(p.models || []).map(pill).join('')}<b>${esc(fmtLimit(p.cost, pl && pl.rate))}</b><span class="muted small">${Number(p.n || 0)} responses · ${esc(fmtTok(p.tok))}</span></div></div>`;
+  }).join('') || '<div class="empty">No prompts in this range.</div>';
+  $('#p-more').classList.toggle('hidden', !S.pr.more);
+}
+$('#prompts').onclick = (e) => { const el = e.target.closest('.pitem'); if (el && !String(window.getSelection())) el.classList.toggle('open'); };
+$('#p-more').onclick = () => loadPrompts(false, true);
+$('#p-device').onchange = () => loadPrompts(true);
+$('#p-q').oninput = () => { clearTimeout(S.pr.t); S.pr.t = setTimeout(() => loadPrompts(true), 350); };
 
 // ---------------- team ----------------
 $('#add-dev').onsubmit = async (e) => {
@@ -1315,9 +1377,9 @@ function localStatusHtml(st) {
       <div class="mval"><b>${r.n}</b><span class="muted small"> responses · ${fmtTok(r.t)}</span></div></div>`).join('')
     : '<div class="empty">No Claude usage today yet.</div>';
   const tiles = [
+    ...myTiles(a.usage),
     ['Responses today', tN.toLocaleString(), 'model replies on this computer', 't2'],
     ['Tokens today', fmtTok(tTok), `${fmtTok(todayRows.reduce((s2, r) => s2 + r.o, 0))} written by Claude`, 't3'],
-    ['Uploaded', Number(a.uploaded_events || 0).toLocaleString(), a.pending ? `${a.pending} waiting to upload` : 'everything is uploaded', 't4'],
     ['Always on', prot, guardText(st.guard).split(' · ')[0], prot === 'Protected' ? 't5' : 't1'],
   ].map(([l, v, sub, c]) => `<div class="kpi ${c}"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div><div class="s">${esc(sub)}</div></div>`).join('');
   return `${err}
@@ -1328,10 +1390,12 @@ function localStatusHtml(st) {
         <div class="hs">Last sync ${esc(fmtAgo(a.last_sync_at))} · ${a.pending ? a.pending + ' item(s) waiting' : 'everything uploaded'} · Claude account ${esc(a.account ? a.account.email || 'detected' : 'not detected')}</div></div>
     </div>
     <div class="kpis emp-tiles">${tiles}</div>
+    ${myUsageHtml(a.usage)}
     <div class="grid-2">
       <div class="card"><div class="card-h"><h2>Last 14 days</h2><span class="muted small">responses per day · bar height = how heavy the usage was</span></div><div class="cols">${cols}</div></div>
       <div class="card"><div class="card-h"><h2>Today by model</h2></div><div class="mlist">${models}</div></div>
     </div>
+    ${noticeHtml(a.policy)}
     <div class="card"><div class="card-h"><h2>Details</h2></div><div class="kv">
       <div>Employee</div><div><b>${esc(st.deviceName || '—')}</b></div>
       <div>Claude Code transcripts</div><div>${a.files} file(s), ${a.sessions} session(s)</div>
@@ -1341,6 +1405,34 @@ function localStatusHtml(st) {
     </div></div>`;
 }
 
+// ---- the person's own share of the weekly limits
+function myTiles(u) {
+  const l = (u && u.accounts) || [];
+  if (!l.length) return [];
+  const cur = l.find((x) => x.current) || l[0];
+  return [['Your weekly use', '≈ ' + fmtSmall(cur.mine), `of the weekly limit · ${fmtPct(Number(cur.now) || 0)} used by everyone`, 't1'], ['Your use today', '≈ ' + fmtSmall(l.reduce((s2, x) => s2 + Number(x.today || 0), 0)), 'of a weekly limit', 't5']];
+}
+function myUsageHtml(u) {
+  const l = (u && u.accounts) || [];
+  if (!l.length) return '';
+  return `<div class="card"><div class="card-h"><h2>Your share of the weekly limit</h2><span class="muted small">since each account's last reset · ≈ estimate</span></div>${l.map((x) => {
+    const now = Number(x.now) || 0, mine = Math.min(now, Number(x.mine) || 0);
+    return `<div class="myrow"><div class="myhead"><b>${esc(x.email || 'Claude account')}</b>${x.current ? ' <span class="pill good">in use now</span>' : ''}<span class="muted small">${esc(x.resets_at ? fmtIn(x.resets_at) : '')}</span></div>
+      <div class="stack b3d"><i style="width:${mine.toFixed(2)}%;background-color:${COLORS[0]}"></i><i class="untracked" style="width:${Math.max(0, now - mine).toFixed(2)}%"></i></div>
+      <div class="myfoot"><span><b>≈ ${esc(fmtSmall(mine))}</b> you${Number(x.cloud) >= 0.05 ? ` (cloud sessions ≈ ${esc(fmtSmall(x.cloud))})` : ''}</span><span>${esc(fmtPct(Math.max(0, now - mine)))} others</span><span>${esc(fmtPct(Math.max(0, 100 - now)))} left</span></div></div>`;
+  }).join('')}</div>`;
+}
+const seesText = (pol) => !!(pol && pol.prompt_text);
+function noticeList(pol) {
+  return `<ul class="nlist">${seesText(pol) ? '<li><b>The prompts you type in Claude Code</b> on this computer, with their time. Passwords, keys and card numbers are blanked first, but please do not paste them.</li>' : ''}
+    <li>Models, token counts, project folder names and your share of the weekly limit.</li>
+    <li><b>When a cloud session was open</b> in the Claude app, or claude.ai was in front in a browser${isMac() || (S.st && S.st.platform === 'linux') ? ' (browser: Windows only)' : ''}: only the time, never what was in it.</li></ul>
+    <p class="muted small">Not collected: Claude's answers, your files, chats in the Chat tab, other websites, screenshots, or keystrokes.</p>`;
+}
+function noticeHtml(pol) {
+  const at = seesText(pol) && pol.prompt_since;
+  return `<div class="card"><div class="card-h"><h2>What your admin can see</h2>${at ? `<span class="muted small">prompt text since ${esc(fmtDT(at))}</span>` : ''}</div>${noticeList(pol)}</div>`;
+}
 function renderLocal() {
   if (!S.st) return;
   const html = localStatusHtml(S.st);
@@ -1362,6 +1454,32 @@ function renderLocal() {
   }
 }
 
+// ---------------- automatic updates ----------------
+function updateHtml() {
+  const u = S.st.update || {}, pol = ((S.data && S.data.settings) || {}).update_policy || {}, devs = ((S.data && S.data.devices) || []).filter((x) => !x.revoked_at);
+  const have = devs.filter((x) => x.agent_version === (u.latest || S.st.version)).length;
+  const txt = u.error ? 'Could not check: ' + u.error : !u.latest ? 'Not checked yet' : `Newest version ${u.latest} · on ${have} of ${devs.length} laptops`;
+  const mine = { ready: 'Downloaded here, installs when this window is closed.', 'needs-installer': 'This one needs the full installer once.', 'failed-here': 'It did not start properly here, so this computer went back to the last good version.' }[u.state] || '';
+  const fresh = u.latest && have < devs.length && pol.approved !== u.latest && pol.blocked !== u.latest;
+  return `<div>${esc(txt)} ${esc(mine)}</div>
+    <div class="row-actions" style="justify-content:flex-start;margin-top:6px"><button class="btn sm" id="up-check">Check now</button>
+      ${u.state === 'ready' && u.downloaded ? '<button class="btn sm primary" id="up-here">Install here now</button>' : ''}
+      ${fresh ? '<button class="btn sm primary" id="up-all">Send to everyone now</button>' : ''}
+      ${u.latest && u.version === u.latest && u.version !== u.shell && pol.blocked !== u.latest ? '<button class="btn sm danger" id="up-back">Take this version back</button>' : ''}
+      <label class="inline small"><input type="checkbox" id="up-pause" ${pol.paused ? 'checked' : ''}/> pause for employees</label></div>
+    <div class="muted small">Your computer gets a new version first. Everyone else gets it by itself ${Number(pol.hold_hours ?? 24)} hours later, at a quiet moment.</div>`;
+}
+function wireUpdates() {
+  const pol = () => ({ ...(((S.data && S.data.settings) || {}).update_policy || {}) });
+  const save = async (p, msg) => { try { await bridge.setSetting('update_policy', p); toast(msg); await refresh(true); renderSettings(); } catch (e) { toast(e.message); } };
+  const on = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
+  on('#up-check', async () => { try { S.st.update = await bridge.checkUpdate(); } catch (e) { toast(e.message); } renderSettings(); });
+  on('#up-here', () => bridge.installUpdate().catch((e) => toast(e.message)));
+  on('#up-all', async () => { if (await confirmBox(`Send version <b>${esc(S.st.update.latest)}</b> to every laptop now, without the waiting time?`, 'Send to everyone')) save({ ...pol(), approved: S.st.update.latest, paused: false }, 'Laptops update within half an hour'); });
+  on('#up-back', async () => { if (await confirmBox(`Take version <b>${esc(S.st.update.latest)}</b> back? Every laptop returns to its installed version.`, 'Take back', true)) save({ ...pol(), blocked: S.st.update.latest, approved: null }, 'Laptops go back within a few minutes'); });
+  $('#up-pause').onchange = (e) => save({ ...pol(), paused: e.target.checked }, e.target.checked ? 'Updates are paused for employees' : 'Updates are on');
+}
+
 // ---------------- settings ----------------
 function renderSettings() {
   const st = S.st;
@@ -1377,13 +1495,24 @@ function renderSettings() {
         <select id="st-we">${[...Array(24).keys()].map((h) => `<option value="${h}" ${h === S.work.end ? 'selected' : ''}>${hourLabel(h)}</option>`).join('')}</select>
         <span class="muted small">· days off:</span> ${[[6, 'Sat'], [0, 'Sun']].map(([n, l]) => `<label class="inline small"><input type="checkbox" class="st-off" value="${n}" ${S.work.offDays.includes(n) ? 'checked' : ''}/> ${l}</label>`).join(' ')}
         <div class="muted small">Prompts outside these hours are flagged “off-hours”.</div></div>
+      <div>Prompt text</div><div><label class="inline"><input type="checkbox" id="st-ptext" ${((S.data && S.data.settings) || {}).prompt_text === true ? 'checked' : ''}/> save what people type in Claude Code</label><div class="muted small">Prompts are saved from the moment you turn this on. It is written in each employee's panel; nothing pops up on their screen.</div></div>
       <div>Version</div><div>${esc(st.version)}</div>
+      <div>Automatic updates</div><div>${updateHtml()}</div>
     </div>
     <div class="modal-actions" style="justify-content:flex-start"><button class="btn danger" id="st-quit">Quit tracker on this computer</button></div>`;
   $('#st-signout').onclick = async () => { S.st = await bridge.adminSignOut(); S.data = null; route(); };
   const f = $('#st-forget'); if (f) f.onclick = async () => { if (await confirmBox('Stop tracking this computer? Its history stays on the server.', 'Stop tracking', true)) { S.st = await bridge.forgetDevice(); renderSettings(); } };
   $('#st-auto').onchange = async (e) => { S.st = await bridge.setAutoStart(e.target.checked); };
   $('#st-oauth').onchange = async (e) => { S.st = await bridge.setOauthLimits(e.target.checked); };
+  $('#st-ptext').onchange = async (e) => {
+    if (e.target.checked) {
+      const msg = 'Hi team, from today the Claude Usage Tracker also records the prompts we type in Claude Code on company computers, and when a cloud session is open. Claude\'s answers, files and other websites are not recorded. Please do not paste passwords into prompts.';
+      const go = confirmBox(`<b>Tell your team first.</b> Until now the app told them that prompts are never collected. You can send them this:<br><textarea rows="5" readonly style="width:100%;margin-top:10px">${esc(msg)}</textarea><button class="btn sm" id="pt-copy">Copy message</button>`, 'My team knows, turn on');
+      $('#pt-copy').onclick = async () => { await bridge.copy(msg); toast('Message copied'); };
+      if (!(await go)) { e.target.checked = false; return; }
+    }
+    try { await bridge.setSetting('prompt_text', e.target.checked); toast(e.target.checked ? 'Prompt text is saved' : 'Prompt text is no longer saved'); refresh(true); } catch (err) { e.target.checked = !e.target.checked; toast(err.message); } };
+  wireUpdates();
   $('#st-theme').onclick = (e) => { const b = e.target.closest('[data-pal]'); if (!b) return; S.theme = b.dataset.pal; localSet('palette', S.theme); applyTheme(); renderSettings(); };
   const saveWork = () => {
     S.work = { start: Number($('#st-ws').value), end: Number($('#st-we').value), offDays: $$('.st-off').filter((x) => x.checked).map((x) => Number(x.value)) };

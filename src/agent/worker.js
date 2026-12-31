@@ -17,7 +17,9 @@ const VERSION = require('../../package.json').version;
 let cfg = null;
 let collector = null;
 let statePath, outboxPath;
-let outbox = { events: [], sessions: {}, hits: [], limits: {}, prompts: [] };
+let outbox = { events: [], sessions: {}, hits: [], limits: {}, prompts: [], cloud: {} };
+let usage = null, usageAt = 0;      // this person's own % of the weekly limits, from the server
+let policy = null;                  // update policy + settings, from the server
 let serverTakesPrompts = true;
 let running = false;
 let batchSize = BATCH_EVENTS;   // shrinks if the server rejects a batch, so one bad record can't block the queue
@@ -45,7 +47,7 @@ function writeJsonAtomic(p, obj) {
 }
 
 function pendingCount() {
-  return outbox.events.length + Object.keys(outbox.sessions).length + outbox.hits.length + Object.keys(outbox.limits).length +
+  return outbox.events.length + Object.keys(outbox.sessions).length + outbox.hits.length + Object.keys(outbox.limits).length + Object.keys(outbox.cloud).length +
     (serverTakesPrompts ? outbox.prompts.length : 0);
 }
 
@@ -99,7 +101,13 @@ function summaryStatus() {
     stats: s.stats || {},
     oauth_error: s.oauthError || null,
     oauth: s.oauthState || null,
+    usage, usage_at: usageAt || null, policy,
   };
+}
+
+function applyPolicy(p) {
+  policy = p; collector.s.policy = p;
+  collector.opts.textSince = p && p.prompt_text && p.prompt_since ? Date.parse(p.prompt_since) : 0;
 }
 
 async function upload() {
@@ -111,16 +119,19 @@ async function upload() {
     const hits = outbox.hits.slice(0, 200);
     const limKeys = Object.keys(outbox.limits);
     const prompts = outbox.prompts.slice(0, BATCH_PROMPTS);
+    const clKeys = Object.keys(outbox.cloud).slice(0, 500);
     const s = collector.summary();
     const payload = {
       device: devicePayload(),
       account: s.account || null,
+      account_now: s.accountNow || null,
+      cloud: clKeys.map((k) => outbox.cloud[k]),
       status: { pending: pendingCount(), files: s.files, roots: (s.roots || []).length, oauth: s.oauthState || null, oauth_error: s.oauthError || null, version: VERSION, guard: cfg.guard || null },
       events: ev,
       sessions: sesKeys.map((k) => outbox.sessions[k]),
       limit_hits: hits,
       limits: limKeys.map((k) => outbox.limits[k]),
-      prompts,
+      prompts: !policy || !policy.prompt_text ? prompts.map(({ x, ...r }) => r) : prompts,
     };
     let res;
     try {
@@ -140,21 +151,34 @@ async function upload() {
     for (const k of sesKeys) if (outbox.sessions[k] === payload.sessions[sesKeys.indexOf(k)]) delete outbox.sessions[k];
     outbox.hits.splice(0, hits.length);
     for (const k of limKeys) delete outbox.limits[k];
+    if (res && res.cloud) for (const k of clKeys) if (outbox.cloud[k] === payload.cloud[clKeys.indexOf(k)]) delete outbox.cloud[k];
+    if (res && res.update_policy) applyPolicy({ ...res.update_policy, prompt_text: res.prompt_text === true, prompt_since: res.prompt_since || null });
     // an older server ignores prompts: keep them until the database is updated
     serverTakesPrompts = !!(res && Object.prototype.hasOwnProperty.call(res, 'prompts'));
     if (serverTakesPrompts) outbox.prompts.splice(0, prompts.length);
     else if (outbox.prompts.length > PROMPTS_MAX) outbox.prompts.splice(0, outbox.prompts.length - PROMPTS_MAX);
     status.uploaded_events += ev.length;
     batches++;
+    if (!(res && res.cloud)) break;       // older database: keep cloud records for later, do not spin
   } while (pendingCount() > 0 && batches < MAX_BATCHES_PER_TICK);
   writeJsonAtomic(outboxPath, outbox);
   status.last_sync_at = Date.now();
+}
+
+async function readUsage() {
+  if (Date.now() - usageAt < 60e3 || status.revoked) return;
+  const d = new Date(); d.setHours(0, 0, 0, 0);
+  try { usage = await rpc('device_usage', { p_token: cfg.token, p_day: d.toISOString() }); usageAt = Date.now(); }
+  catch (e) { if (e.status === 404) usageAt = Date.now() + 10 * 60e3; /* database not updated yet */ }
 }
 
 async function tick() {
   if (running) return;
   running = true;
   try {
+    if (!policy && !status.revoked) {     // first start: ask for the owner's settings before reading anything
+      try { const r = await rpc('ingest', { p_token: cfg.token, p_payload: { device: devicePayload() } }); if (r && r.update_policy) applyPolicy({ ...r.update_policy, prompt_text: r.prompt_text === true, prompt_since: r.prompt_since || null }); } catch { /* offline or older database */ }
+    }
     const t0 = Date.now();
     const out = await collector.tick();
     status.scan_ms = Date.now() - t0;
@@ -163,6 +187,7 @@ async function tick() {
     for (const s of out.sessions) outbox.sessions[s.id] = s;
     outbox.hits.push(...out.hits);
     for (const p of out.prompts) outbox.prompts.push(p);
+    for (const c of out.cloud) outbox.cloud[c.id] = c;
     for (const l of out.limits) outbox.limits[l.org + '|' + l.source] = l;
     // outbox first, then offsets: nothing is lost if we crash in between
     writeJsonAtomic(outboxPath, outbox);
@@ -170,6 +195,7 @@ async function tick() {
     try {
       await upload();
       status.last_error = null;
+      await readUsage();
     } catch (e) {
       status.last_error = String(e.message || e).slice(0, 300);
       if (e.status && /invalid or revoked device token/i.test(status.last_error)) status.revoked = true;
@@ -191,9 +217,11 @@ function start(config) {
   outboxPath = path.join(dir, 'outbox.json');
   if (!collector) {
     collector = new Collector(readJson(statePath, null), { oauthLimits: cfg.oauthLimits !== false });
-    outbox = Object.assign({ events: [], sessions: {}, hits: [], limits: {}, prompts: [] }, readJson(outboxPath, {}));
+    outbox = Object.assign({ events: [], sessions: {}, hits: [], limits: {}, prompts: [], cloud: {} }, readJson(outboxPath, {}));
     if (!Array.isArray(outbox.prompts)) outbox.prompts = [];
   }
+  applyPolicy(collector.s.policy || null);
+  collector.opts.deviceKey = require('crypto').createHash('sha1').update(String(cfg.token || '')).digest('hex').slice(0, 8);
   if (timer) clearInterval(timer);
   timer = setInterval(tick, TICK_MS);
   tick();
@@ -204,6 +232,7 @@ function onMessage(msg) {
   if (msg.type === 'config') start(msg.config);
   else if (msg.type === 'sync-now') tick();
   else if (msg.type === 'guard' && cfg) cfg.guard = msg.guard;
+  else if (msg.type === 'presence' && collector) { collector.idleMs = Number(msg.idleMs) || 0; collector.web = msg.web ? Date.now() : null; }
   else if (msg.type === 'status') send({ type: 'status', status: summaryStatus() });
 }
 

@@ -23,8 +23,9 @@ export async function startMock(port = 0) {
     grant usage on schema public, auth to anon, authenticated;
     grant execute on function auth.uid() to anon, authenticated;
   `);
-  await db.exec(fs.readFileSync(path.join(ROOT, 'supabase/schema.sql'), 'utf8'));
-  await db.exec(fs.readFileSync(path.join(ROOT, 'supabase/schema.sql'), 'utf8')); // idempotent?
+  const SQL = fs.readFileSync(process.env.CUT_SCHEMA || path.join(ROOT, 'supabase/schema.sql'), 'utf8');
+  await db.exec(SQL);
+  await db.exec(SQL); // idempotent?
   console.log('schema applied twice (idempotent)');
   
   await db.exec(`insert into auth.users values ('${ADMIN}', 'owner@test.local'), ('${NOBODY}', 'staff@test.local');

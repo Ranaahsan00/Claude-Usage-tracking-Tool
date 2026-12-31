@@ -98,33 +98,50 @@
       ],
       limit_hits: [{ id: 'h1', device_id: 'dev-2', ts: new Date(now - 6.5 * 864e5).toISOString(), limit_type: 'seven_day', resets_at: new Date(now - 4.4 * 864e5).toISOString(), session_id: 's2' }],
       limit_history: [],
+      settings: { prompt_text: true, update_policy: { paused: false, hold_hours: 24 } },
     };
   }
+  // the split the way the database sends it (1.7)
+  const overview17 = (p) => {
+    const o = overview(p);
+    for (const x of o.plan || []) {
+      const one = x.org_uuid === 'org-1', tot = Number(x.weight_total) || 1, now = one ? 81 : 74, cl = one ? [['dev-1', 14.2, 11300]] : [['dev-4', 9.4, 8200], ['dev-5', 21, 15400]];
+      const local = now - cl.reduce((a, c) => a + c[1], 0) - (one ? 0 : 4);
+      Object.assign(x, { tier: 'default_claude_max_20x', rate: local / tot, calibrated: true, now, fresh: one, in_week: one, untracked: one ? 0 : 4,
+        cloud: cl.map((c, i) => ({ device_id: c[0], session_id: 'session_demo' + i, kind: 'cloud', pct: c[1], secs: c[2] })), cloud_pct: cl.reduce((a, c) => a + c[1], 0) });
+      for (const d of x.by_device) d.of_limit = (local * Number(d.cost)) / tot;
+    }
+    return o;
+  };
+  const TEXTS = ['Fix the checkout total when a coupon and a gift card are used together. Add a test for it.', 'why is the build failing on android?', 'Write the product page copy for the new running shoes in a friendly tone, 3 short paragraphs, and keep the size chart link.', 'ok now push it', 'Refactor the auth middleware so expired sessions go to /login instead of a blank page.\n\nKeep the old cookie name.', '/model opus', 'Use the key [hidden] for staging'];
 
   const stats = {};
   for (let k = 0; k < 10; k++) {
     const d = new Date(now - k * 864e5); const z = (n) => String(n).padStart(2, '0');
     stats[`${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`] = { 'claude-opus-5-5': { n: 120 + k * 7, i: 5000, o: 90000, cw: 300000, cr: 11000000, cost: 4.2 + k / 3 } };
   }
-  const agent = { last_sync_at: now - 3000, pending: 0, account: { email: 'team@company.com' }, files: 42, sessions: 18, roots: ['x'], uploaded_events: 1234, stats, today: Object.values(stats)[0] };
+  const agent = { last_sync_at: now - 3000, pending: 0, account: { email: 'team@company.com' }, files: 42, sessions: 18, roots: ['x'], uploaded_events: 1234, stats, policy: { prompt_text: true, prompt_since: new Date(now - 864e5).toISOString() },
+    usage: { accounts: [{ email: 'team@company.com', now: 81, mine: 29.4, tracked: 15.2, cloud: 14.2, today: 3.1, resets_at: new Date(now + 2.6 * 864e5).toISOString(), current: true }, { email: 'second@company.com', now: 74, mine: 2.3, tracked: 2.3, cloud: 0, today: 0, resets_at: new Date(now + 1.1 * 864e5).toISOString(), current: false }] }, today: Object.values(stats)[0] };
 
   const st = {
     configured: !['setup', 'pending'].includes(mode), deviceName: mode === 'employee' ? 'Oliver Bennett' : 'Owner laptop', serverUrl: 'https://demo.supabase.co',
     platform: 'win32', publisher: 'Wixpa Products', team: true, teamName: '',
     join: mode === 'pending' ? { name: 'Oliver Bennett', status: 'pending', at: now - 95e3 } : null,
     admin: mode === 'admin' ? { email: 'owner@company.com', serverUrl: 'https://demo.supabase.co' } : null,
-    agent, oauthLimits: true, version: '1.0.0 (demo)', autoStart: true, locked: mode === 'employee',
+    agent, oauthLimits: true, version: '1.7.0', update: { version: '1.7.0', shell: '1.7.0', latest: '1.7.1', state: 'waiting' }, autoStart: true, locked: mode === 'employee',
     guard: { checked_at: now, autostart: true, backup: true, watchdog: 'machine' },
   };
   const ok = (v) => Promise.resolve(v);
   window.api = {
-    state: () => ok(st), overview: (p) => ok(overview(p)), onAgentStatus: () => {},
+    state: () => ok(st), overview: (p) => ok(overview17(p)),
+    prompts: (q) => ok({ prompts: Array.from({ length: 24 }, (_, i) => ({ id: 'p' + i, t: new Date(now - i * 47 * 60e3).toISOString(), d: 'dev-' + (i * 5) % 6, a: 'acc-1', s: 's' + i, src: i % 4 ? 'desktop' : 'cli', kind: 'local', x: i === 9 ? null : TEXTS[i % TEXTS.length], project: ['shop-theme', 'mobile-app', 'backend-api'][i % 3], n: 3 + i, tok: 4e5 * (i + 1), cost: 0.4 + i / 9, models: ['claude-opus-5-6'].concat(i % 5 ? [] : ['claude-fable-5-2']) })).filter((x) => (!q.device || x.d === q.device) && (!q.q || (x.x || '').toLowerCase().includes(q.q.toLowerCase()))) }),
+    setSetting: () => ok({}), checkUpdate: () => ok(st.update), installUpdate: () => ok(true), onAgentStatus: () => {},
     sessionDetail: () => {
       const calls = [], prompts = [];
       let t = now - 30 * 3600e3;
       for (let k = 0; k < 14; k++) {
         t += (k === 6 ? 9 : 0.4 + rnd()) * 3600e3 * (k === 3 ? 6 : 0.3);
-        prompts.push({ t: new Date(t).toISOString() });
+        prompts.push({ t: new Date(t).toISOString(), x: k === 2 ? null : TEXTS[k % TEXTS.length] });
         const n = 1 + Math.floor(rnd() * 9);
         for (let c = 0; c < n; c++) calls.push({ t: new Date(t + (c + 1) * 21e3).toISOString(), m: k % 5 === 2 ? 'claude-fable-5-2' : 'claude-opus-5-5', i: 6, o: 900, cw: 2600, cr: 95000, sc: c === 3, cost: 0.06 + rnd() * 0.05 });
       }

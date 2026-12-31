@@ -98,7 +98,7 @@ INSTALL (once per Mac)
 2. macOS will say it cannot verify the file (it is not from the App Store):
    - macOS 15 Sequoia or newer: open System Settings → Privacy & Security,
      scroll down and click "Open Anyway" next to the message, then confirm.
-   - macOS 12 – 14: right-click the file → Open → Open.
+   - macOS 13 – 14: right-click the file → Open → Open.
 3. Terminal opens and asks for the Mac password once. That is all.
 4. The app appears in the menu bar. Type your name and press "Request access";
    your admin approves it and the Mac connects by itself.
@@ -107,7 +107,7 @@ UNINSTALL
 Run "Uninstall Claude Usage Tracker.command" from
 /Applications/Claude Usage Tracker.app/Contents/Resources (admin password needed).
 
-Works on macOS 12 Monterey and newer. Use the "arm64" zip on Apple Silicon Macs
+Works on macOS 13 Ventura and newer. Use the "arm64" zip on Apple Silicon Macs
 (M1, M2, M3, M4 …) and the "x64" zip on Intel Macs.
 `;
 

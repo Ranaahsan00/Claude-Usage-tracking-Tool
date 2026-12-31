@@ -9,8 +9,9 @@
 --    rows for itself. Tokens can be revoked from the dashboard.
 --  * The owner signs in with Supabase Auth (email + password). Every
 --    admin_* function checks that the caller is listed in public.admins.
---  * Prompt / chat CONTENT is never uploaded — only titles, models,
---    timestamps and token counts.
+--  * What people type in Claude Code (prompt text) is stored so the admin can
+--    read it, once the owner turns it on; every employee's panel then says so. Claude's answers and chat
+--    titles are never uploaded. It is off until switched on in Settings.
 --
 --  Run this whole file once in Supabase → SQL Editor. It is safe to run
 --  again later (idempotent) when you update the app.
@@ -132,7 +133,7 @@ create table if not exists public.limit_hits (
 );
 create index if not exists limit_hits_ts_idx on public.limit_hits (ts);
 
--- the moment a person sent a prompt (the TEXT is never uploaded)
+-- every prompt a person sent: the time, and what they typed ("body") from tracker 1.7 on
 create table if not exists public.prompts (
   id           text primary key,                -- transcript line uuid
   device_id    uuid not null references public.devices(id) on delete cascade,
@@ -144,6 +145,38 @@ create table if not exists public.prompts (
 );
 create index if not exists prompts_session_idx   on public.prompts (session_id, ts);
 create index if not exists prompts_device_ts_idx on public.prompts (device_id, ts);
+create index if not exists prompts_ts_idx on public.prompts (ts);
+alter table public.prompts      add column if not exists body text;
+alter table public.usage_events add column if not exists cache_write_5m bigint not null default 0; -- part of cache_write with the cheaper 5-minute lifetime
+
+-- when a CLOUD session (it runs on Anthropic's servers and leaves no transcript on
+-- the laptop) was open in front of somebody. Used to name the usage that is in the
+-- plan's % but in nobody's transcript. No content: only ids and times.
+create table if not exists public.cloud_activity (
+  id           text primary key,
+  device_id    uuid not null references public.devices(id) on delete cascade,
+  account_uuid text,
+  org_uuid     text,
+  session_id   text,
+  kind         text not null,                   -- cloud (Claude desktop) | web (claude.ai in a browser)
+  from_ts      timestamptz not null,
+  to_ts        timestamptz not null
+);
+create index if not exists cloud_activity_org_idx    on public.cloud_activity (org_uuid, to_ts);
+create index if not exists cloud_activity_device_idx on public.cloud_activity (device_id, to_ts);
+
+-- each rise of an account's weekly % and the tracked usage in the same time span
+create table if not exists public.plan_segments (
+  org_uuid text not null,
+  t1       timestamptz not null,
+  t0       timestamptz not null,
+  p0       numeric not null,
+  p1       numeric not null,
+  w        numeric,                             -- weighted tracked usage between t0 and t1
+  w_at     timestamptz,
+  primary key (org_uuid, t1)
+);
+create table if not exists public.plan_cache (id int primary key, at timestamptz not null, data jsonb not null);
 
 -- API-equivalent prices (USD per 1M tokens) used to weight usage.
 -- Longest matching LIKE pattern wins. Edit freely in Table Editor.
@@ -158,18 +191,32 @@ create table if not exists public.model_prices (
 
 insert into public.model_prices (pattern, label, input_per_m, output_per_m, cache_write_per_m, cache_read_per_m) values
   ('claude-fable-5-2%',  'Fable 5.2',   8,    40,   16,    0.20),
-  ('claude-fable-5-1%',  'Fable 5.1',  10,    50,   20,    1.00),
+  ('claude-fable-5-1%',  'Fable 5.1',  10,    50,   20,    0.25),
   ('claude-fable%',      'Fable',      10,    50,   20,    1.00),
   ('claude-mythos%',     'Mythos',      8,    40,   16,    0.20),
+  ('claude-opus-5-6%',   'Opus 5.6',    4,    20,    8,    0.20),
   ('claude-opus-5-5%',   'Opus 5.5',    4,    20,    8,    0.20),
   ('claude-opus-5%',     'Opus 5',      5,    25,   10,    0.50),
   ('claude-opus%',       'Opus',        5,    25,   10,    0.50),
+  ('claude-sonnet-5-6%', 'Sonnet 5.6',  2,    10,    4,    0.10),
   ('claude-sonnet-5-5%', 'Sonnet 5.5',  2,    10,    4,    0.10),
   ('claude-sonnet%',     'Sonnet',      2,    10,    4,    0.20),
   ('claude-haiku-5-5%',  'Haiku 5.5',   0.10, 0.50,  0.20, 0.01),
   ('claude-haiku%',      'Haiku',       1,     5,    2,    0.10),
   ('%',                  'Other',       4,    20,    8,    0.40)
 on conflict (pattern) do nothing;
+-- cache reads of Fable 5.1 were counted 4x too heavy before 1.7
+update public.model_prices set cache_read_per_m = 0.25 where pattern = 'claude-fable-5-1%' and cache_read_per_m = 1.00;
+
+create table if not exists public.app_settings (
+  key   text primary key,
+  value jsonb not null
+);
+alter table public.app_settings enable row level security;
+insert into public.app_settings (key, value) values
+  ('prompt_text', 'false'::jsonb),          -- the owner turns it on in Settings after telling the team
+  ('update_policy', '{"paused": false, "hold_hours": 24}'::jsonb)
+on conflict (key) do nothing;
 
 -- ---------- lock everything down -------------------------------------
 
@@ -184,6 +231,9 @@ alter table public.limit_hits         enable row level security;
 alter table public.model_prices       enable row level security;
 alter table public.prompts            enable row level security;
 alter table public.hidden_orgs        enable row level security;
+alter table public.cloud_activity     enable row level security;
+alter table public.plan_segments      enable row level security;
+alter table public.plan_cache         enable row level security;
 
 revoke all on all tables    in schema public from anon, authenticated;
 revoke all on all sequences in schema public from anon, authenticated;
@@ -256,6 +306,8 @@ declare
   v_n_pr  int := 0;
   v_acct  jsonb := p_payload -> 'account';
   v_lim   jsonb;
+  v_now   jsonb := p_payload -> 'account_now';   -- the Claude account used last on this laptop (1.7+)
+  v_text  boolean := coalesce((select value = 'true'::jsonb from public.app_settings where key = 'prompt_text'), false);
 begin
   select * into v_dev from public.devices
    where token_hash = public._hash_token(p_token) and revoked_at is null;
@@ -276,7 +328,7 @@ begin
     os_user       = left(coalesce(p_payload #>> '{device,os_user}', os_user), 120),
     platform      = left(coalesce(p_payload #>> '{device,platform}', platform), 40),
     agent_version = left(coalesce(p_payload #>> '{device,version}', agent_version), 40),
-    account_uuid  = coalesce(v_acct ->> 'uuid', account_uuid),
+    account_uuid  = coalesce(v_now ->> 'uuid', v_acct ->> 'uuid', account_uuid),
     status        = coalesce(p_payload -> 'status', status)
   where id = v_dev.id;
 
@@ -294,8 +346,12 @@ begin
       billing_type = coalesce(excluded.billing_type, a.billing_type),
       last_seen_at = now();
   end if;
+  if coalesce(v_now ->> 'uuid', '') <> '' then
+    insert into public.accounts as a (account_uuid, org_uuid) values (v_now ->> 'uuid', v_now ->> 'org')
+    on conflict (account_uuid) do update set org_uuid = coalesce(a.org_uuid, excluded.org_uuid), last_seen_at = now();
+  end if;
 
-  -- sessions (titles, type, project)
+  -- sessions (type, project)
   insert into public.sessions as s (session_id, device_id, account_uuid, desktop_session_id, title, title_source,
                                     project, cwd, source, kind, model, archived, created_at, last_activity_at)
   select distinct on (left(x.id, 200))
@@ -323,34 +379,64 @@ begin
   where s.device_id = v_dev.id;            -- a device can only update its own sessions
   get diagnostics v_n_ses = row_count;
 
+  -- Claude desktop knows which account a session belongs to: correct usage that was
+  -- first booked on the account signed in in the terminal
+  update public.usage_events e set account_uuid = x.a
+  from jsonb_to_recordset(coalesce(p_payload -> 'sessions', '[]'::jsonb)) as x(id text, a text, dsid text)
+  where x.dsid is not null and x.a is not null and e.session_id = left(x.id, 200)
+    and e.device_id = v_dev.id and e.account_uuid is distinct from x.a;
+
   -- token usage, one row per API response (deduped by message id)
   insert into public.usage_events as e (id, device_id, account_uuid, session_id, model, ts,
-                                        input_tokens, output_tokens, cache_write, cache_read, sidechain, source)
+                                        input_tokens, output_tokens, cache_write, cache_read, cache_write_5m, sidechain, source)
   select distinct on (left(x.id, 200))   -- same message can arrive twice in one batch (partial, then final)
          left(x.id, 200), v_dev.id, x.a, x.s, left(coalesce(x.m, 'unknown'), 100), public._ts(x.t),
          greatest(coalesce(x.i, 0), 0), greatest(coalesce(x.o, 0), 0),
          greatest(coalesce(x.cw, 0), 0), greatest(coalesce(x.cr, 0), 0),
+         least(greatest(coalesce(x.c5, 0), 0), greatest(coalesce(x.cw, 0), 0)),
          coalesce(x.sc, false), x.src
   from jsonb_to_recordset(coalesce(p_payload -> 'events', '[]'::jsonb))
-       as x(id text, a text, s text, m text, t text, i bigint, o bigint, cw bigint, cr bigint, sc boolean, src text)
+       as x(id text, a text, s text, m text, t text, i bigint, o bigint, cw bigint, cr bigint, c5 bigint, sc boolean, src text)
   where x.id is not null and x.t is not null
   order by left(x.id, 200), coalesce(x.i, 0) + coalesce(x.o, 0) + coalesce(x.cw, 0) + coalesce(x.cr, 0) desc
   on conflict (id) do update set
     input_tokens  = greatest(e.input_tokens,  excluded.input_tokens),
     output_tokens = greatest(e.output_tokens, excluded.output_tokens),
     cache_write   = greatest(e.cache_write,   excluded.cache_write),
-    cache_read    = greatest(e.cache_read,    excluded.cache_read)
+    cache_read    = greatest(e.cache_read,    excluded.cache_read),
+    cache_write_5m = greatest(e.cache_write_5m, excluded.cache_write_5m)
   where e.device_id = v_dev.id;
   get diagnostics v_n_ev = row_count;
 
-  -- prompt times
-  insert into public.prompts (id, device_id, account_uuid, session_id, ts, source)
-  select distinct on (left(x.id, 200)) left(x.id, 200), v_dev.id, x.a, left(x.s, 200), public._ts(x.t), left(x.src, 30)
+  -- prompts: time and (1.7+) what was typed
+  insert into public.prompts as p (id, device_id, account_uuid, session_id, ts, source, body)
+  select distinct on (left(x.id, 200)) left(x.id, 200), v_dev.id, x.a, left(x.s, 200), public._ts(x.t), left(x.src, 30),
+         case when v_text then left(x.x, 6000) end
   from jsonb_to_recordset(coalesce(p_payload -> 'prompts', '[]'::jsonb))
-       as x(id text, a text, s text, t text, src text)
+       as x(id text, a text, s text, t text, src text, x text)
   where x.id is not null and x.t is not null
-  on conflict (id) do nothing;
+  on conflict (id) do update set body = coalesce(excluded.body, p.body)
+  where p.device_id = v_dev.id and excluded.body is not null;
   get diagnostics v_n_pr = row_count;
+
+  -- cloud sessions that were open on this laptop
+  insert into public.cloud_activity as c (id, device_id, account_uuid, org_uuid, session_id, kind, from_ts, to_ts)
+  select distinct on (left(x.id, 80)) left(x.id, 80), v_dev.id, x.a,
+         coalesce(x.org, (select a.org_uuid from public.accounts a where a.account_uuid = coalesce(x.a, v_now ->> 'uuid', v_acct ->> 'uuid'))),
+         left(x.s, 200), case when x.k = 'web' then 'web' else 'cloud' end, public._ts(x.f), greatest(public._ts(x.t), public._ts(x.f))
+  from jsonb_to_recordset(coalesce(p_payload -> 'cloud', '[]'::jsonb)) as x(id text, a text, org text, s text, k text, f text, t text)
+  where x.id is not null and x.f is not null and x.t is not null
+  order by left(x.id, 80), public._ts(x.t) desc
+  on conflict (id) do update set to_ts = greatest(c.to_ts, excluded.to_ts)
+  where c.device_id = v_dev.id;
+  insert into public.sessions as s (session_id, device_id, account_uuid, source, kind, created_at, last_activity_at)
+  select left(x.s, 200), v_dev.id, max(x.a), 'desktop', 'cloud', min(public._ts(x.f)), max(public._ts(x.t))
+  from jsonb_to_recordset(coalesce(p_payload -> 'cloud', '[]'::jsonb)) as x(a text, s text, k text, f text, t text)
+  where x.s is not null and coalesce(x.k, '') <> 'web' and x.f is not null and x.t is not null
+  group by left(x.s, 200)
+  on conflict (session_id) do update set
+    created_at = least(s.created_at, excluded.created_at), last_activity_at = greatest(s.last_activity_at, excluded.last_activity_at)
+  where s.device_id = v_dev.id;
 
   -- limit hits (429s)
   insert into public.limit_hits (id, device_id, account_uuid, session_id, ts, limit_type, resets_at, status)
@@ -382,7 +468,10 @@ begin
   end loop;
 
   return jsonb_build_object('ok', true, 'device', v_dev.name, 'events', v_n_ev, 'sessions', v_n_ses,
-                            'prompts', v_n_pr, 'server_time', now());
+                            'prompts', v_n_pr, 'cloud', true, 'prompt_text', v_text,
+                            'prompt_since', (select value #>> '{}' from public.app_settings where key = 'prompt_since'),
+                            'update_policy', coalesce((select value from public.app_settings where key = 'update_policy'), '{}'::jsonb),
+                            'server_time', now());
 end $$;
 
 -- ---------- admin functions -------------------------------------------
@@ -436,6 +525,16 @@ begin
   return jsonb_build_object('ok', found);
 end $$;
 
+-- Old readings of accounts nobody uses any more get no card on the dashboard.
+create or replace function public._org_active(p_org text)
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.usage_events e join public.accounts a on a.account_uuid = e.account_uuid
+                  where a.org_uuid = p_org and e.ts > now() - interval '14 days')
+      or exists (select 1 from public.cloud_activity c where c.org_uuid = p_org and c.to_ts > now() - interval '14 days')
+      or (exists (select 1 from public.plan_limits pl where pl.org_uuid = p_org and pl.captured_at > now() - interval '14 days')
+          and exists (select 1 from public.accounts a where a.org_uuid = p_org and a.email is not null));
+$$;
+
 -- Current weekly window of every Claude account (organisation) with a limit
 -- reading, and how much each laptop used inside that window. The dashboard
 -- turns this into "Umair used X of the Y% that is used".
@@ -447,9 +546,10 @@ begin
   with
   orgs as (
     select distinct pl.org_uuid from public.plan_limits pl
-    where p_account is null
+    where public._org_active(pl.org_uuid)
+      and (p_account is null
        or pl.org_uuid in (select org_uuid from public.accounts where account_uuid = p_account)
-       or pl.account_uuid = p_account
+       or pl.account_uuid = p_account)
   ),
   reading as (   -- freshest weekly % per organisation (live or desktop)
     select distinct on (pl.org_uuid) pl.org_uuid, pl.source, pl.captured_at,
@@ -501,7 +601,7 @@ begin
       from public.plan_limit_history
       where org_uuid = w.org_uuid and captured_at >= w.base_start
         and jsonb_typeof(buckets #> '{seven_day,pct}') = 'number'
-    ) h on h.prev_pct - h.pct >= 10
+    ) h on h.prev_pct - h.pct >= 5
     group by w.org_uuid
   ),
   win2 as (
@@ -509,7 +609,8 @@ begin
     from win1 w left join drops d using (org_uuid)
   ),
   ev as (
-    select w.org_uuid, e.device_id, e.model, e.ts, e.input_tokens i, e.output_tokens o, e.cache_write cw, e.cache_read cr
+    select w.org_uuid, e.device_id, e.model, e.ts, e.input_tokens i, e.output_tokens o, e.cache_write cw,
+           e.cache_write - 0.375 * e.cache_write_5m cwe, e.cache_read cr
     from win2 w
     join (select distinct org_uuid, account_uuid from members) m on m.org_uuid = w.org_uuid
     join public.usage_events e on e.account_uuid = m.account_uuid and e.ts >= w.week_start
@@ -523,7 +624,7 @@ begin
   ),
   pev as (
     select ev.org_uuid, ev.device_id, ev.model, ev.ts, (ev.i + ev.o + ev.cw + ev.cr) tok,
-           (ev.i * pm.pi + ev.o * pm.po + ev.cw * pm.pcw + ev.cr * pm.pcr) / 1e6 cost
+           (ev.i * pm.pi + ev.o * pm.po + ev.cwe * pm.pcw + ev.cr * pm.pcr) / 1e6 cost
     from ev join pm using (model)
   ),
   per_dev as (
@@ -551,7 +652,229 @@ begin
   return v;
 end $$;
 
--- Every API call and every prompt time of one session (for the timeline view).
+-- ---------- who used how much of each weekly limit ----------------------
+--
+-- 1. plan_segments: every rise of an account's weekly % next to the tracked usage
+--    of the same time span.
+-- 2. The price of 1% (the "rate") is learned from the last 3 weeks of all accounts on
+--    the same plan. Use the tracker cannot see only ever makes a span look MORE
+--    expensive, so the cheap spans are the honest ones. One rate for everybody, so
+--    an account's hidden use can no longer be pushed onto the people who are tracked.
+-- 3. What a rise costs beyond the tracked usage is hidden use. It is given to the
+--    laptops that had a cloud session open at that time; the rest stays "not tracked".
+
+create or replace function public._refresh_segments(p_limit int default 150)
+returns int language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  with h as (
+    select org_uuid, captured_at t, max((buckets #>> '{seven_day,pct}')::numeric) p
+    from public.plan_limit_history
+    where captured_at > now() - interval '21 days' and jsonb_typeof(buckets #> '{seven_day,pct}') = 'number'
+    group by 1, 2
+  ),
+  a as (select h.*, lag(t) over w pt, lag(p) over w pp from h window w as (partition by org_uuid order by t)),
+  b as (select a.*, count(*) filter (where p < pp - 3) over (partition by org_uuid order by t) epoch from a),   -- a fall = a new week
+  c as (select b.*, max(p) over (partition by org_uuid, epoch order by t rows between unbounded preceding and 1 preceding) seen from b),
+  d as (select c.*, lag(t) over (partition by org_uuid, epoch order by t) lt from c where seen is null or p > seen)
+  insert into public.plan_segments (org_uuid, t1, t0, p0, p1)
+  select org_uuid, t, coalesce(lt, t - (t - pt) / 2), coalesce(seen, 0), p from d
+  where (seen is not null and t - lt <= interval '36 hours')
+     or (seen is null and epoch > 0 and p > 0 and t - pt <= interval '12 hours')
+  on conflict (org_uuid, t1) do nothing;
+
+  with todo as (
+    select org_uuid, t1, t0 from public.plan_segments
+    where w_at is null or (t1 > now() - interval '48 hours' and w_at < now() - interval '10 minutes')
+    order by w_at nulls first, t1 desc limit p_limit
+  ),
+  val as (
+    select s.org_uuid, s.t1, coalesce(sum((e.input_tokens * m.pi + e.output_tokens * m.po
+             + (e.cache_write - 0.375 * e.cache_write_5m) * m.pcw + e.cache_read * m.pcr) / 1e6), 0) w
+    from todo s
+    left join public.accounts ac on ac.org_uuid = s.org_uuid
+    left join public.usage_events e on e.account_uuid = ac.account_uuid and e.ts > s.t0 and e.ts <= s.t1
+    left join lateral (select input_per_m pi, output_per_m po, cache_write_per_m pcw, cache_read_per_m pcr
+                         from public.model_prices mp where e.model like mp.pattern order by length(mp.pattern) desc limit 1) m on true
+    group by 1, 2
+  )
+  update public.plan_segments g set w = val.w, w_at = now() from val where g.org_uuid = val.org_uuid and g.t1 = val.t1;
+  get diagnostics n = row_count;
+  delete from public.plan_segments where t1 < now() - interval '30 days';
+  return n;
+end $$;
+
+-- how many % of a weekly limit one unit of weighted usage costs on this plan
+create or replace function public._tier_rate(p_tier text)
+returns numeric language sql stable security definer set search_path = public as $$
+  with s as (
+    select g.org_uuid, g.t1, g.p1 - g.p0 dp, g.w, sum(g.p1 - g.p0) over (partition by g.org_uuid order by g.t1) cum
+    from public.plan_segments g
+    where g.w is not null and g.t1 > now() - interval '21 days' and g.t1 < now() - interval '15 minutes'
+      and (p_tier is null or exists (select 1 from public.accounts a where a.org_uuid = g.org_uuid and a.plan_tier = p_tier))
+  ),
+  c as (select sum(dp) dp, sum(w) w from s group by org_uuid, floor((cum - 0.001) / 8))
+  select percentile_disc(0.2) within group (order by dp / w) from c where dp >= 5 and w >= 5;
+$$;
+
+create or replace function public._plan_state()
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare
+  out_ jsonb := '[]'::jsonb; p jsonb; v_org text; v_tier text; v_ws timestamptz; v_cap timestamptz;
+  v_pct numeric; v_tot numeric; v_bef numeric; v_rate numeric; v_now numeric; v_in boolean; v_fresh boolean; v_cal boolean;
+  v_tracked numeric; v_scale numeric; v_hidden numeric; v_given numeric; v_cloud jsonb; v_dev jsonb;
+begin
+  for p in select x from jsonb_array_elements(public._plan_breakdown(null)) x loop
+    v_org := p ->> 'org_uuid'; v_ws := (p ->> 'week_start')::timestamptz; v_cap := (p ->> 'captured_at')::timestamptz;
+    v_pct := (p ->> 'pct')::numeric; v_tot := coalesce((p ->> 'weight_total')::numeric, 0); v_bef := coalesce((p ->> 'weight_before_reading')::numeric, 0);
+    v_in := v_pct is not null and v_cap >= v_ws;
+    v_fresh := v_in and v_cap > now() - interval '3 minutes';
+    select plan_tier into v_tier from public.accounts where org_uuid = v_org and plan_tier is not null order by last_seen_at desc limit 1;
+    v_rate := public._tier_rate(v_tier); v_cal := v_rate is not null;
+    if v_in and v_pct >= 3 and v_bef >= 10 then v_rate := least(v_rate, v_pct / v_bef); end if;   -- tracked use can never cost more than was used
+
+    v_now := case when v_fresh then v_pct
+                  when v_in then least(100, v_pct + coalesce(v_rate * greatest(0, v_tot - v_bef), 0))
+                  when v_rate is not null then least(100, v_rate * v_tot) end;
+    v_tracked := coalesce(v_rate, 0) * v_tot;
+    v_scale := case when v_tracked > v_now and v_tracked > 0 then v_now / v_tracked else 1 end;
+    v_hidden := greatest(0, coalesce(v_now, 0) - v_tracked);
+
+    with g as (
+      select date_trunc('hour', t1) h, greatest(v_ws, min(greatest(t0, t1 - interval '6 hours'))) a, max(t1) b,
+             greatest(0, sum(p1 - p0) - v_rate * sum(w)) g
+      from public.plan_segments where org_uuid = v_org and t1 > v_ws and w is not null group by 1
+    ),
+    act as (
+      select device_id, session_id, kind, from_ts f, to_ts + interval '20 minutes' e, extract(epoch from to_ts - greatest(from_ts, v_ws)) secs
+      from public.cloud_activity where org_uuid = v_org and to_ts > v_ws
+    ),
+    ov as (
+      select g.h, g.g, act.device_id, act.session_id, act.kind, sum(extract(epoch from least(g.b, act.e) - greatest(g.a, act.f))) s
+      from g join act on act.f < g.b and act.e > g.a group by 1, 2, 3, 4, 5
+    ),
+    al as (
+      select device_id, session_id, kind, sum(g * s / tot) pct
+      from (select ov.*, sum(s) over (partition by h) tot from ov) x where tot > 0 group by 1, 2, 3
+    ),
+    k as (select least(1, v_hidden / nullif((select sum(g) from g), 0)) f),
+    t as (select device_id, session_id, kind, sum(secs) secs from act group by 1, 2, 3)
+    select coalesce(jsonb_agg(jsonb_build_object('device_id', t.device_id, 'session_id', t.session_id, 'kind', t.kind,
+             'secs', round(t.secs), 'pct', round(coalesce(al.pct * k.f, 0), 3)) order by al.pct desc nulls last), '[]'::jsonb),
+           coalesce(sum(al.pct * k.f), 0)
+    into v_cloud, v_given
+    from t cross join k left join al on al.device_id = t.device_id and al.kind = t.kind and al.session_id is not distinct from t.session_id;
+
+    -- readings are whole percents and weights are estimates: a small rest without any
+    -- sign of hidden use is rounding, not a person
+    if v_given = 0 and v_tracked > 0 and v_hidden <= greatest(1, 0.10 * v_now) then
+      v_scale := v_now / v_tracked; v_hidden := 0;
+    end if;
+
+    select coalesce(jsonb_agg(d || jsonb_build_object('of_limit',
+             case when v_rate is null then case when v_tot > 0 then round(v_now * (d ->> 'cost')::numeric / v_tot, 3) end
+                  else round(v_rate * v_scale * (d ->> 'cost')::numeric, 3) end)), '[]'::jsonb)
+    into v_dev from jsonb_array_elements(p -> 'by_device') d;
+
+    out_ := out_ || jsonb_build_array(p || jsonb_build_object(
+      'by_device', v_dev, 'tier', v_tier, 'rate', v_rate, 'calibrated', v_cal, 'now', round(v_now, 2), 'fresh', v_fresh, 'in_week', v_in,
+      'cloud', v_cloud, 'cloud_pct', round(v_given, 3),
+      'untracked', case when v_rate is null then 0 else round(greatest(0, v_hidden - v_given), 3) end));
+  end loop;
+  return out_;
+end $$;
+
+-- the same answer for every dashboard and laptop, worked out at most every 15 s
+create or replace function public._plan_cached()
+returns jsonb language plpgsql volatile security definer set search_path = public as $$
+declare v jsonb;
+begin
+  select data into v from public.plan_cache where id = 1 and at > clock_timestamp() - interval '15 seconds';
+  if v is not null then return v; end if;
+  if not pg_try_advisory_xact_lock(715517) then
+    select data into v from public.plan_cache where id = 1;
+    if v is not null then return v; end if;
+  end if;
+  perform public._refresh_segments(150);
+  v := public._plan_state();
+  insert into public.plan_cache as c (id, at, data) values (1, clock_timestamp(), v) on conflict (id) do update set at = excluded.at, data = excluded.data;
+  return v;
+end $$;
+
+-- what one laptop may know: its own use and the total of the Claude accounts it uses
+create or replace function public.device_usage(p_token text, p_day timestamptz default null)
+returns jsonb language plpgsql volatile security definer set search_path = public as $$
+declare v_dev public.devices%rowtype; v jsonb; v_day timestamptz := coalesce(p_day, date_trunc('day', now()));
+begin
+  select * into v_dev from public.devices where token_hash = public._hash_token(p_token) and revoked_at is null;
+  if not found then raise exception 'invalid or revoked device token' using errcode = '28000'; end if;
+  if v_day < now() - interval '2 days' then v_day := now() - interval '1 day'; end if;
+  with p as (select x from jsonb_array_elements(public._plan_cached()) x),
+  mine as (
+    select x, (select a.email from public.accounts a where a.org_uuid = x ->> 'org_uuid' and a.email is not null order by a.last_seen_at desc limit 1) email,
+      coalesce((select sum((d ->> 'of_limit')::numeric) from jsonb_array_elements(x -> 'by_device') d where d ->> 'device_id' = v_dev.id::text), 0) tracked,
+      coalesce((select sum((c ->> 'pct')::numeric) from jsonb_array_elements(x -> 'cloud') c where c ->> 'device_id' = v_dev.id::text), 0) cloud,
+      coalesce((select sum((e.input_tokens * m.pi + e.output_tokens * m.po + (e.cache_write - 0.375 * e.cache_write_5m) * m.pcw + e.cache_read * m.pcr) / 1e6)
+         from public.usage_events e join public.accounts a on a.account_uuid = e.account_uuid and a.org_uuid = x ->> 'org_uuid'
+         join lateral (select input_per_m pi, output_per_m po, cache_write_per_m pcw, cache_read_per_m pcr
+                         from public.model_prices mp where e.model like mp.pattern order by length(mp.pattern) desc limit 1) m on true
+         where e.device_id = v_dev.id and e.ts >= v_day), 0) * coalesce((x ->> 'rate')::numeric, 0) today
+    from p
+  )
+  select coalesce(jsonb_agg(jsonb_build_object('email', email, 'now', x -> 'now', 'mine', round(tracked + cloud, 2), 'tracked', round(tracked, 2),
+           'cloud', round(cloud, 2), 'today', round(today, 2), 'resets_at', x -> 'resets_at', 'week_start', x -> 'week_start',
+           'current', exists (select 1 from public.accounts a where a.account_uuid = v_dev.account_uuid and a.org_uuid = x ->> 'org_uuid'))
+           order by tracked + cloud desc), '[]'::jsonb)
+  into v from mine
+  where tracked + cloud > 0 or exists (select 1 from public.accounts a where a.account_uuid = v_dev.account_uuid and a.org_uuid = x ->> 'org_uuid');
+  return jsonb_build_object('accounts', v, 'at', now());
+end $$;
+
+-- everything people typed, newest first (admin only)
+create or replace function public.admin_prompts(
+  p_from timestamptz, p_to timestamptz, p_device uuid default null, p_account text default null,
+  p_q text default null, p_before timestamptz default null, p_limit int default 100)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare v jsonb;
+begin
+  perform public._assert_admin();
+  with pr as (
+    select * from public.prompts p
+    where p.ts >= p_from and p.ts < least(p_to, coalesce(p_before, p_to))
+      and (p_device is null or p.device_id = p_device) and (p_account is null or p.account_uuid = p_account)
+      and (coalesce(p_q, '') = '' or p.body ilike '%' || replace(replace(replace(p_q, '\', '\\'), '%', '\%'), '_', '\_') || '%')
+    order by p.ts desc limit least(greatest(p_limit, 1), 300)
+  ),
+  nx as (select pr.*, (select min(n.ts) from public.prompts n where n.session_id = pr.session_id and n.ts > pr.ts) nts from pr)
+  select coalesce(jsonb_agg(jsonb_build_object('id', nx.id, 't', nx.ts, 'd', nx.device_id, 'a', nx.account_uuid, 's', nx.session_id, 'src', nx.source,
+           'x', nx.body, 'project', s.project, 'kind', s.kind, 'n', u.n, 'tok', u.tok, 'cost', round(coalesce(u.cost, 0)::numeric, 5), 'models', u.models)
+           order by nx.ts desc), '[]'::jsonb)
+  into v from nx
+  left join public.sessions s on s.session_id = nx.session_id
+  left join lateral (
+    select count(*) n, sum(e.input_tokens + e.output_tokens + e.cache_write + e.cache_read) tok, jsonb_agg(distinct e.model) models,
+           sum((e.input_tokens * m.pi + e.output_tokens * m.po + (e.cache_write - 0.375 * e.cache_write_5m) * m.pcw + e.cache_read * m.pcr) / 1e6) cost
+    from public.usage_events e
+    join lateral (select input_per_m pi, output_per_m po, cache_write_per_m pcw, cache_read_per_m pcr
+                    from public.model_prices mp where e.model like mp.pattern order by length(mp.pattern) desc limit 1) m on true
+    where e.session_id = nx.session_id and e.ts >= nx.ts and (nx.nts is null or e.ts < nx.nts)
+  ) u on true;
+  return jsonb_build_object('prompts', v);
+end $$;
+
+create or replace function public.admin_set_setting(p_key text, p_value jsonb)
+returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  perform public._assert_admin();
+  if p_key not in ('prompt_text', 'update_policy') then raise exception 'unknown setting'; end if;
+  insert into public.app_settings (key, value) values (p_key, p_value) on conflict (key) do update set value = excluded.value;
+  if p_key = 'prompt_text' and p_value = 'true'::jsonb then
+    insert into public.app_settings (key, value) values ('prompt_since', to_jsonb(now())) on conflict (key) do update set value = excluded.value;
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Every API call and every prompt of one session (for the timeline view).
 create or replace function public.admin_session_detail(p_session_id text, p_tz text default 'UTC')
 returns jsonb
 language plpgsql stable security definer set search_path = public as $$
@@ -572,9 +895,9 @@ begin
     'calls', coalesce((select jsonb_agg(jsonb_build_object(
         't', ev.ts, 'm', ev.model, 'i', ev.input_tokens, 'o', ev.output_tokens, 'cw', ev.cache_write, 'cr', ev.cache_read,
         'sc', ev.sidechain, 'd', ev.device_id,
-        'cost', round(((ev.input_tokens * pm.pi + ev.output_tokens * pm.po + ev.cache_write * pm.pcw + ev.cache_read * pm.pcr) / 1e6)::numeric, 5))
+        'cost', round(((ev.input_tokens * pm.pi + ev.output_tokens * pm.po + (ev.cache_write - 0.375 * ev.cache_write_5m) * pm.pcw + ev.cache_read * pm.pcr) / 1e6)::numeric, 5))
         order by ev.ts) from ev join pm using (model)), '[]'::jsonb),
-    'prompts', coalesce((select jsonb_agg(jsonb_build_object('t', p.ts, 'd', p.device_id) order by p.ts)
+    'prompts', coalesce((select jsonb_agg(jsonb_build_object('t', p.ts, 'd', p.device_id, 'x', p.body) order by p.ts)
         from (select * from public.prompts where session_id = p_session_id order by ts limit 5000) p), '[]'::jsonb)
   ) into v;
   return v;
@@ -625,32 +948,42 @@ begin
 end $$;
 
 -- Everything the dashboard needs in one round-trip.
+-- p_plan_week: count every Claude account from its OWN last weekly reset
+drop function if exists public.admin_overview(timestamptz, timestamptz, text, text);
 create or replace function public.admin_overview(
   p_from    timestamptz,
   p_to      timestamptz,
   p_account text default null,
-  p_tz      text default 'UTC')
+  p_tz      text default 'UTC',
+  p_plan_week boolean default false)
 returns jsonb
-language plpgsql stable security definer set search_path = public as $$
+language plpgsql volatile security definer set search_path = public as $$
 declare
   v jsonb;
   v_tz text := coalesce(nullif(p_tz, ''), 'UTC');
+  v_plan jsonb;
 begin
   perform public._assert_admin();
+  v_plan := public._plan_cached();
   if not exists (select 1 from pg_timezone_names where name = v_tz) then v_tz := 'UTC'; end if;
 
   with
+  wk as (   -- first moment that counts for each Claude account
+    select a.account_uuid, max((x ->> 'week_start')::timestamptz) s
+    from jsonb_array_elements(v_plan) x join public.accounts a on a.org_uuid = x ->> 'org_uuid'
+    where p_plan_week group by 1
+  ),
   ev as (
     select e.device_id, e.session_id, e.model, e.account_uuid,
            (e.ts at time zone v_tz)::date as d,
            extract(hour from e.ts at time zone v_tz)::int as h,
-           e.input_tokens i, e.output_tokens o, e.cache_write cw, e.cache_read cr, e.ts
-    from public.usage_events e
-    where e.ts >= p_from and e.ts < p_to
+           e.input_tokens i, e.output_tokens o, e.cache_write cw, e.cache_write - 0.375 * e.cache_write_5m cwe, e.cache_read cr, e.ts
+    from public.usage_events e left join wk on wk.account_uuid = e.account_uuid
+    where e.ts >= p_from and e.ts < p_to and e.ts >= coalesce(wk.s, p_from)
       and (p_account is null or e.account_uuid = p_account)
   ),
   agg as (   -- small: device × account × model × day
-    select device_id, account_uuid, model, d, count(*) n, sum(i) i, sum(o) o, sum(cw) cw, sum(cr) cr, max(ts) last_ts
+    select device_id, account_uuid, model, d, count(*) n, sum(i) i, sum(o) o, sum(cw) cw, sum(cwe) cwe, sum(cr) cr, max(ts) last_ts
     from ev group by 1, 2, 3, 4
   ),
   priced_models as (
@@ -664,17 +997,17 @@ begin
   ),
   pa as (
     select a.*, (a.i + a.o + a.cw + a.cr) tok,
-           (a.i * pm.pi + a.o * pm.po + a.cw * pm.pcw + a.cr * pm.pcr) / 1e6 cost
+           (a.i * pm.pi + a.o * pm.po + a.cwe * pm.pcw + a.cr * pm.pcr) / 1e6 cost
     from agg a join priced_models pm using (model)
   ),
   hagg as (  -- device × hour of day (local time)
     select device_id, h, count(*) n, sum(i + o + cw + cr) tok,
-           sum(i * pm.pi + o * pm.po + cw * pm.pcw + cr * pm.pcr) / 1e6 cost
+           sum(i * pm.pi + o * pm.po + cwe * pm.pcw + cr * pm.pcr) / 1e6 cost
     from ev join priced_models pm using (model) group by 1, 2
   ),
   sagg as (  -- per session × model
     select session_id, device_id, model, count(*) n, sum(i + o + cw + cr) tok, sum(o) o,
-           sum(i * pm.pi + o * pm.po + cw * pm.pcw + cr * pm.pcr) / 1e6 cost,
+           sum(i * pm.pi + o * pm.po + cwe * pm.pcw + cr * pm.pcr) / 1e6 cost,
            min(ts) first_ts, max(ts) last_ts
     from ev join priced_models pm using (model)
     group by 1, 2, 3
@@ -691,8 +1024,8 @@ begin
   ),
   sprompts as (
     select p.session_id, count(*) prompts, min(p.ts) first_prompt
-    from public.prompts p
-    where p.ts >= p_from and p.ts < p_to and (p_account is null or p.account_uuid = p_account)
+    from public.prompts p left join wk on wk.account_uuid = p.account_uuid
+    where p.ts >= p_from and p.ts < p_to and p.ts >= coalesce(wk.s, p_from) and (p_account is null or p.account_uuid = p_account)
     group by 1
   ),
   ses_all as (
@@ -705,9 +1038,9 @@ begin
            ss.title, ss.project, ss.source, ss.kind, ss.model meta_model, ss.account_uuid
     from ses x
     full join (
-      select * from public.sessions
-       where last_activity_at >= p_from and created_at < p_to
-         and (p_account is null or account_uuid = p_account)
+      select z.* from public.sessions z left join wk on wk.account_uuid = z.account_uuid
+       where z.last_activity_at >= p_from and z.created_at < p_to and z.last_activity_at >= coalesce(wk.s, p_from)
+         and (p_account is null or z.account_uuid = p_account)
     ) ss on ss.session_id = x.session_id
   ),
   ses_final as (
@@ -755,11 +1088,14 @@ begin
         select device_id, h, n requests, tok tokens, round(cost::numeric, 4) cost from hagg) r), '[]'::jsonb),
 
     'prompt_counts', coalesce((select jsonb_object_agg(device_id, c) from (
-        select device_id, count(*) c from public.prompts
-        where ts >= p_from and ts < p_to and (p_account is null or account_uuid = p_account)
+        select p.device_id, count(*) c from public.prompts p left join wk on wk.account_uuid = p.account_uuid
+        where p.ts >= p_from and p.ts < p_to and p.ts >= coalesce(wk.s, p_from) and (p_account is null or p.account_uuid = p_account)
         group by 1) r), '{}'::jsonb),
 
-    'plan', public._plan_breakdown(p_account),
+    'plan', coalesce((select jsonb_agg(x) from jsonb_array_elements(v_plan) x
+        where p_account is null or x ->> 'org_uuid' in (select org_uuid from public.accounts where account_uuid = p_account)), '[]'::jsonb),
+
+    'settings', (select jsonb_object_agg(key, value) from public.app_settings where key in ('prompt_text', 'update_policy')),
 
     'daily', coalesce((select jsonb_agg(r order by r.d) from (
         select d, device_id, sum(tok) tokens, sum(o) output, round(sum(cost)::numeric, 4) cost
@@ -782,10 +1118,11 @@ begin
 
     'limits', coalesce((select jsonb_agg(r order by r.captured_at desc) from (
         select pl.*, a.email from public.plan_limits pl
-        left join public.accounts a on a.org_uuid = pl.org_uuid and a.account_uuid = pl.account_uuid
-        where p_account is null
+        left join lateral (select email from public.accounts x where x.org_uuid = pl.org_uuid and x.email is not null
+                             order by (x.account_uuid = pl.account_uuid) desc nulls last, x.last_seen_at desc limit 1) a on true
+        where public._org_active(pl.org_uuid) and (p_account is null
            or pl.org_uuid in (select org_uuid from public.accounts where account_uuid = p_account)
-           or pl.account_uuid = p_account) r), '[]'::jsonb),
+           or pl.account_uuid = p_account)) r), '[]'::jsonb),
 
     'limit_history', coalesce((select jsonb_agg(r order by r.captured_at) from (
         select org_uuid, source, buckets, captured_at from public.plan_limit_history
@@ -793,8 +1130,8 @@ begin
         order by captured_at limit 2000) r), '[]'::jsonb),
 
     'limit_hits', coalesce((select jsonb_agg(r order by r.ts desc) from (
-        select h.* from public.limit_hits h
-        where h.ts >= p_from and h.ts < p_to
+        select h.* from public.limit_hits h left join wk on wk.account_uuid = h.account_uuid
+        where h.ts >= p_from and h.ts < p_to and h.ts >= coalesce(wk.s, p_from)
           and (p_account is null or h.account_uuid = p_account)
         order by h.ts desc limit 200) r), '[]'::jsonb),
 
@@ -812,6 +1149,7 @@ declare a int; b int;
 begin
   delete from public.usage_events where ts < now() - make_interval(days => p_keep_days);
   get diagnostics a = row_count;
+  delete from public.cloud_activity where to_ts < now() - make_interval(days => p_keep_days);
   delete from public.prompts where ts < now() - make_interval(days => p_keep_days);
   delete from public.plan_limit_history where captured_at < now() - interval '60 days';
   get diagnostics b = row_count;
@@ -833,7 +1171,18 @@ revoke all on function public.admin_rotate_device(uuid) from public, anon, authe
 revoke all on function public.admin_update_device(uuid, text, boolean) from public, anon, authenticated;
 revoke all on function public.admin_delete_device(uuid) from public, anon, authenticated;
 revoke all on function public.admin_delete_account(text) from public, anon, authenticated;
-revoke all on function public.admin_overview(timestamptz, timestamptz, text, text) from public, anon, authenticated;
+revoke all on function public.admin_overview(timestamptz, timestamptz, text, text, boolean) from public, anon, authenticated;
+revoke all on function public._org_active(text)        from public, anon, authenticated;
+revoke all on function public._refresh_segments(int)   from public, anon, authenticated;
+revoke all on function public._tier_rate(text)         from public, anon, authenticated;
+revoke all on function public._plan_state()            from public, anon, authenticated;
+revoke all on function public._plan_cached()           from public, anon, authenticated;
+revoke all on function public.device_usage(text, timestamptz) from public, anon, authenticated;
+revoke all on function public.admin_prompts(timestamptz, timestamptz, uuid, text, text, timestamptz, int) from public, anon, authenticated;
+revoke all on function public.admin_set_setting(text, jsonb) from public, anon, authenticated;
+grant execute on function public.device_usage(text, timestamptz) to anon, authenticated;
+grant execute on function public.admin_prompts(timestamptz, timestamptz, uuid, text, text, timestamptz, int) to authenticated;
+grant execute on function public.admin_set_setting(text, jsonb) to authenticated;
 revoke all on function public.prune_old_data(int)      from public, anon, authenticated;
 revoke all on function public._plan_breakdown(text)    from public, anon, authenticated;
 revoke all on function public.admin_session_detail(text, text) from public, anon, authenticated;
@@ -849,7 +1198,7 @@ revoke all on function public.admin_hide_org(text)     from public, anon, authen
 revoke all on function public.admin_unhide_org(text)   from public, anon, authenticated;
 grant execute on function public.admin_hide_org(text)   to authenticated;
 grant execute on function public.admin_unhide_org(text) to authenticated;
-grant execute on function public.admin_overview(timestamptz, timestamptz, text, text) to authenticated;
+grant execute on function public.admin_overview(timestamptz, timestamptz, text, text, boolean) to authenticated;
 grant execute on function public.admin_session_detail(text, text) to authenticated;
 
 -- ---------- self-join: an employee asks, the admin approves ---------------
@@ -982,3 +1331,8 @@ grant execute on function public.admin_set_join_open(boolean) to authenticated;
 -- 1) Supabase → Authentication → Users → "Add user" (email + strong password, Auto-confirm)
 -- 2) then run:
 --    insert into public.admins (user_id) select id from auth.users where email = 'owner@yourcompany.com';
+
+-- ---------- work out the weekly split once with the current weights --------
+delete from public.plan_segments;
+delete from public.plan_cache;
+select public._refresh_segments(100000) as segments_ready;

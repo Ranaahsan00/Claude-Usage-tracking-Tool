@@ -15,13 +15,18 @@ A desktop app that runs on every laptop in your team and shows **who is using yo
 |---|---|
 | **Claude Desktop → Code tab (local sessions)** | Model, tokens, time and project folder for every API call (not the chat name or title) |
 | **Claude Code in the terminal (`claude`)** | Everything above |
-| **Claude Desktop → Code tab (cloud sessions)** | Model and time (if the desktop app has listed them). Tokens are not stored locally, so they show as "n/a" |
-| **Time of every prompt** | The exact time each message was sent (only the time, never the text), plus the time and tokens of every model response after it |
+| **Claude Desktop → Code tab (cloud sessions)** | Which laptop had the session open, and when. The use itself is an **estimate (≈)**: see "Cloud sessions" below |
+| **Every prompt** | The exact time, and the time and tokens of every model response after it. The **text** is saved only after you turn on *Settings → Prompt text* (off by default) |
 | **Limit hits** | Every time someone got "limit reached": who, when, and which limit |
 | **Plan limits %** | The 5-hour and weekly %. If `claude` is signed in in the terminal on any tracked laptop, you get a **live reading every minute**. Otherwise the app uses Claude Desktop's own reading, which only updates when someone opens *Settings → Usage*. Between two readings the dashboard keeps an **estimate (≈)** based on usage |
-| **Normal Chat tab / claude.ai website / mobile** | ❌ This data is never saved on the laptop. It only shows up in the plan-limit % |
+| **Normal Chat tab / mobile** | ❌ Nothing about it is saved on the laptop. It only shows up in the plan-limit % as "Not tracked" |
+| **claude.ai in a browser** (Windows) | Only that it was in front, and for how long. Never the page title or content |
 
-**Chat content and chat names (titles) are never uploaded.** Only the model, the project folder name, times (including every prompt's time) and token counts are sent.
+**Claude's answers, chat names, files and other websites are never uploaded.** Sent are: the model, the project folder name, times, token counts, and, only if you turn it on, what people type in Claude Code.
+
+**Prompt text.** Tell your team before you turn it on; the switch shows a message you can send them. Text is saved from that moment on, not from before. Passwords, API keys and card numbers are blanked on the laptop before anything is sent (this catches the usual formats, not every secret). Each employee's panel has a "What your admin can see" card. Check the rules on employee monitoring in your country.
+
+**Cloud sessions.** They run on Anthropic's servers: no tokens and no text are available to anyone but Anthropic. The Claude desktop app does note in its own log which session is in front, so the tracker knows who had a cloud session open. When an account's % rises by more than the tracked work explains, the difference goes to whoever had one open at that time, marked **cloud ≈**. With two people at the same time it is split by how long each had it open, so treat it as a strong hint, not as proof. A cloud session on a phone or a private computer stays "Not tracked".
 
 **What is "Limit used"?** The plan is fixed-price, so the dashboard shows no dollar amounts. Each response is weighted by its model (Fable is roughly 2× heavier than Opus, so an hour of Fable uses the limit about twice as fast) and shown as a **% of one weekly limit**. This weighting reflects how much of the limit was used far better than raw tokens. You can switch the dashboard between "Limit used" and "Tokens". The weights come from the `model_prices` table in Supabase.
 
@@ -45,7 +50,7 @@ A desktop app that runs on every laptop in your team and shows **who is using yo
 
 ## 3. Installing the app
 
-Installer: `dist\Claude Usage Tracker Setup 1.6.0.exe` (section 7 explains how to build it).
+Installer: `dist\Claude Usage Tracker Setup 1.7.0.exe` (section 7 explains how to build it).
 
 - The installer installs **for the whole computer** (Program Files), so it asks **once for an admin password / UAC "Yes"**. Do this step yourself.
 - Publisher: **Wixpa Products** (this name appears in the installer properties, in "Apps & features" and inside the app).
@@ -72,15 +77,17 @@ Right after install, the laptop also **uploads its past history**. Claude Code k
 
 ## 4. Dashboard
 
-- **Weekly limit · (account)** card, one per Claude account. For example, if 50% of an account's limit is used, each person's part shows as *Oliver ≈ 12% of 50%*. Any part that doesn't come from a tracked laptop appears in the **"Not tracked"** row: laptops without the tracker, or the Chat tab / claude.ai / phone. It always covers the time from that account's own weekly reset until now.
-  - How this is worked out: for an account whose usage is fully tracked, the app learns how much usage equals 1% of the limit. Accounts on the same plan have the same limit, so the same rate applies to the others. Anything above that is "Not tracked".
+- **Weekly limit · (account)** card, one per Claude account. For example, if 50% of an account's limit is used, each person's part shows as *Oliver ≈ 12% of 50%*, with a **cloud ≈** mark for the part from cloud sessions. Any part that doesn't come from a tracked laptop appears in the **"Not tracked"** row: laptops without the tracker, or the Chat tab / claude.ai / phone. It always covers the time from that account's own weekly reset until now.
+  - How this is worked out: every response is weighted by its model. How many % that weight costs is learned from the last 3 weeks of all accounts on the same plan, so hidden use on one account is no longer pushed onto the people who are tracked. A reset in the middle of the week restarts the count.
+- **Plan week** counts every Claude account from its own last reset.
 - **Who used the most:** with several accounts, each account gets its own group, and shares add up to 100% within that account (different accounts have separate limits, so mixing them into one % would be wrong).
 - **When people use Claude:** an hour-by-hour heat map for each person. Hours outside office time are shaded, and the last column shows how much use happened outside office hours.
 - **Usage by day**, **Model mix** and **Models per person** charts.
 - **Sessions** tab: each session's project, type (Desktop Local / Cloud / Terminal), models, limit used, start and last time, number of prompts, and a small 24-hour strip where night hours are red. Tick "Off-hours only" to see only night and weekend sessions.
 - **Click a session** to open that chat's full timeline: the day and time of every prompt (to the second), how many model responses followed, which model, how many tokens and what % of the weekly limit. Click a row to see each response separately. Prompts outside office hours are marked "off-hours".
+- **Prompts** tab: everything people typed, newest first, with person, project, model and what it cost. Filter by person or search in the text.
 - **Claude accounts seen → Remove:** removes an old Claude account. Its saved limit readings and all of that account's usage, sessions and prompt times are deleted (this cannot be undone). If a laptop is still using that account, it appears again at the next sync.
-- **Settings → Colours:** 6 color schemes: Teal & green (default), Ocean blue, Sunset, Royal purple & gold, Crimson olive & white, Graphite & lime. Click a year and month at the bottom of the sidebar to see that whole month.
+- **Settings → Colours:** 6 color schemes: Sunset (default), Teal & green, Ocean blue, Royal purple & gold, Crimson olive & white, Graphite & lime. Click a year and month at the bottom of the sidebar to see that whole month.
 - **Settings → Office hours:** set your office hours and days off (Sat/Sun).
 - **Limit hits:** who hit a limit, and when.
 - **Team & devices:** which laptops are online or offline, which account each is signed in with, how much data is still waiting to upload, and **Live limit %** (whether this laptop reads the exact limit every minute). From here you can create a new code, rename, revoke or delete.
@@ -119,7 +126,7 @@ Once a laptop is connected, it is "locked". These protections stay in place unti
 
 If a laptop still ends up switched off somehow, the dashboard shows it as **offline**. When the app runs again, all usage from the gap uploads by itself, because the data is read from the laptop's Claude transcript files. The only way to hide usage is to delete Claude's transcript files, and even then the difference shows up in the plan-limit %.
 
-> The best approach is to tell employees that usage of the company's Claude account is tracked (only times and numbers, never chat content or chat names).
+> Tell employees that use of the company's Claude accounts is tracked, and what is recorded. Each employee also sees their own share of the weekly limit in their panel.
 
 ---
 
@@ -133,11 +140,11 @@ These files are created in `dist\`:
 
 | File | For |
 |---|---|
-| `Claude Usage Tracker Setup 1.6.0.exe` | Windows 10/11 |
-| `Claude-Usage-Tracker-1.6.0-mac-arm64.zip` | Mac with Apple Silicon (M1, M2, M3, M4…) |
-| `Claude-Usage-Tracker-1.6.0-mac-x64.zip` | Mac with Intel |
-| `claude-usage-tracker_1.6.0_amd64.deb` | Ubuntu, Debian, Linux Mint, Pop!_OS, Zorin… |
-| `claude-usage-tracker-1.6.0-linux-x64.tar.gz` | Other Linux (Fedora, Arch, openSUSE…) |
+| `Claude Usage Tracker Setup 1.7.0.exe` | Windows 10/11 |
+| `Claude-Usage-Tracker-1.7.0-mac-arm64.zip` | Mac with Apple Silicon (M1, M2, M3, M4…) |
+| `Claude-Usage-Tracker-1.7.0-mac-x64.zip` | Mac with Intel |
+| `claude-usage-tracker_1.7.0_amd64.deb` | Ubuntu, Debian, Linux Mint, Pop!_OS, Zorin… |
+| `claude-usage-tracker-1.7.0-linux-x64.tar.gz` | Other Linux (Fedora, Arch, openSUSE…) |
 
 ### Mac (macOS 13 Ventura and newer: 14 Sonoma, 15 Sequoia, 26 Tahoe)
 To pick the right zip: **Apple menu → About This Mac**. "Chip: Apple M…" means `arm64`; "Processor: Intel" means `x64`.
@@ -159,12 +166,12 @@ On Mac, Claude Code keeps its login in the Keychain, and this app doesn't read t
 ### Linux
 - **Ubuntu / Debian:** double-click the `.deb` (installs through Software Center), or in a terminal:
   ```bash
-  sudo apt install ./claude-usage-tracker_1.6.0_amd64.deb
+  sudo apt install ./claude-usage-tracker_1.7.0_amd64.deb
   ```
 - **Other distributions:**
   ```bash
-  tar xzf claude-usage-tracker-1.6.0-linux-x64.tar.gz
-  cd claude-usage-tracker-1.6.0-linux-x64
+  tar xzf claude-usage-tracker-1.7.0-linux-x64.tar.gz
+  cd claude-usage-tracker-1.7.0-linux-x64
   sudo ./install.sh
   ```
 - After install, "Claude Usage Tracker" appears in the app menu. It starts by itself at every user's login (`/etc/xdg/autostart`), and if it gets closed, a systemd timer restarts it within 2 minutes.
@@ -178,6 +185,18 @@ On Mac, Claude Code keeps its login in the Keychain, and this app doesn't read t
 1. First, in **Supabase → SQL Editor**, paste the whole new [`supabase/schema.sql`](supabase/schema.sql) and click **Run**. Existing data stays safe. (The join-requests feature depends on this step.)
 2. Then run the new installer on every laptop (needs the admin password). You don't need to enter the setup code again; the laptop reconnects by itself.
 3. After the update, each laptop also uploads prompt times from its past history once, automatically.
+
+---
+
+### Automatic updates (from 1.7)
+
+1.7 has to be installed by hand one last time. After that, new versions arrive by themselves, without an admin password:
+
+- Your own computer (where the admin is signed in) takes a new version first. Everybody else gets it 24 hours later, when nobody is using the window. In **Settings → Automatic updates** you can send it to everyone at once, pause it, or take a version back.
+- Only files signed with your key (`build/update-key.pem`) are accepted. A version that fails to start three times is dropped and the laptop returns to the last good one.
+- To send one: raise `version` in `package.json`, then `npm test`, `npm run dist`, `node scripts/publish-update.mjs "what is new" --push`. Files go to the `updates` branch of this repository, which must stay public.
+- **Back up `build/update-key.pem` and never share it.** Without it you cannot send updates; anyone who has it could. It is not in git.
+- A new Electron version still needs the full installer.
 
 ---
 
@@ -201,7 +220,8 @@ On Mac, Claude Code keeps its login in the Keychain, and this app doesn't read t
 ```powershell
 npm install
 npm start            # run the app (dev mode)
-npm test             # end-to-end test: real Postgres (PGlite) + mock Supabase + this laptop's data
+npm test             # database tests: real Postgres (PGlite) + mock Supabase + this laptop's data
+node scripts/e2e-app.mjs   # the whole packed app: prompts, cloud sessions, automatic and broken updates
 npm run dry-run      # read this laptop's data and print a summary, without uploading
 npm run demo         # preview the dashboard with demo data in a browser (http://localhost:5179)
 npm run dist         # build the Windows installer into dist\
@@ -212,6 +232,9 @@ Structure:
 ```
 supabase/schema.sql      tables, security (RLS + hashed device tokens), ingest + admin functions
 src/agent/collector.js   reads ~/.claude/projects/**.jsonl + Claude Desktop metadata incrementally
+src/agent/desktoplog.js  finds when a cloud session was open (Claude desktop's own log)
+src/agent/redact.js      blanks passwords and keys in prompts before upload
+src/boot.js              starts the newest good version; src/main/updater.js fetches signed updates
 src/agent/worker.js      background process: scan every 10 s → outbox (crash-safe) → upload
 src/main/                Electron main: tray, encrypted settings (Windows DPAPI), admin API
 src/main/guard.js        always-on: auto-start, watchdog task, encrypted setup backup

@@ -15,11 +15,14 @@ const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { DEV } = require('../shared/signed');
 
 const IS_WIN = process.platform === 'win32';
 const IS_MAC = process.platform === 'darwin';
 const IS_LIN = process.platform === 'linux';
-const ACTIVE = () => (IS_WIN || IS_MAC || IS_LIN) && app.isPackaged;
+// app.isPackaged looks at the program's file name, which is still "Electron" in the Mac zip
+const PACKED = app.isPackaged || /\.asar/.test(__dirname);
+const ACTIVE = () => (IS_WIN || IS_MAC || IS_LIN) && PACKED && !DEV;
 
 // ---- Windows locations
 const REG_KEY = 'HKCU\\Software\\ClaudeUsageTracker';
@@ -90,7 +93,7 @@ function ps(script, env = {}) {
   return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { env: { ...process.env, ...env } });
 }
 function watchdogScript() {
-  return app.isPackaged ? path.join(process.resourcesPath, 'watchdog.ps1') : path.join(__dirname, '..', '..', 'build', 'watchdog.ps1');
+  return PACKED ? path.join(process.resourcesPath, 'watchdog.ps1') : path.join(__dirname, '..', '..', 'build', 'watchdog.ps1');
 }
 const uid = () => (typeof process.getuid === 'function' ? process.getuid() : 0);
 
@@ -117,7 +120,7 @@ function macPlist(exe) {
 
 // ---------------- auto-start ----------------
 function ensureAutoStart() {
-  if (!app.isPackaged) return false;
+  if (!PACKED || DEV) return false;
   if (IS_MAC) return fs.existsSync(MAC_SYS_PLIST) || fs.existsSync(MAC_USER_PLIST); // the LaunchAgent has RunAtLoad
   if (IS_LIN) {
     if (fs.existsSync(LIN_SYS_AUTOSTART)) return true;
@@ -128,8 +131,8 @@ function ensureAutoStart() {
   return app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin;
 }
 function disableAutoStart() {
-  if (app.isPackaged && IS_WIN) app.setLoginItemSettings({ openAtLogin: false, args: ['--hidden'] });
-  if (app.isPackaged && IS_LIN) { try { fs.rmSync(LIN_AUTOSTART, { force: true }); } catch { /* ignore */ } }
+  if (PACKED && IS_WIN) app.setLoginItemSettings({ openAtLogin: false, args: ['--hidden'] });
+  if (PACKED && IS_LIN) { try { fs.rmSync(LIN_AUTOSTART, { force: true }); } catch { /* ignore */ } }
 }
 function autoStartEnabled() {
   if (IS_MAC) return fs.existsSync(MAC_SYS_PLIST) || fs.existsSync(MAC_USER_PLIST);

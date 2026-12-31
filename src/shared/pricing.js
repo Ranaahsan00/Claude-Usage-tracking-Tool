@@ -4,12 +4,14 @@
 // Longest matching prefix wins.
 const PRICES = [
   ['claude-fable-5-2', 'Fable 5.2', 8, 40, 16, 0.2],
-  ['claude-fable-5-1', 'Fable 5.1', 10, 50, 20, 1.0],
+  ['claude-fable-5-1', 'Fable 5.1', 10, 50, 20, 0.25],
   ['claude-fable', 'Fable', 10, 50, 20, 1.0],
   ['claude-mythos', 'Mythos', 8, 40, 16, 0.2],
+  ['claude-opus-5-6', 'Opus 5.6', 4, 20, 8, 0.2],
   ['claude-opus-5-5', 'Opus 5.5', 4, 20, 8, 0.2],
   ['claude-opus-5', 'Opus 5', 5, 25, 10, 0.5],
   ['claude-opus', 'Opus', 5, 25, 10, 0.5],
+  ['claude-sonnet-5-6', 'Sonnet 5.6', 2, 10, 4, 0.1],
   ['claude-sonnet-5-5', 'Sonnet 5.5', 2, 10, 4, 0.1],
   ['claude-sonnet', 'Sonnet', 2, 10, 4, 0.2],
   ['claude-haiku-5-5', 'Haiku 5.5', 0.1, 0.5, 0.2, 0.01],
@@ -24,7 +26,7 @@ function priceFor(model) {
 
 function costOf(model, u) {
   const p = priceFor(model);
-  return ((u.i || 0) * p[2] + (u.o || 0) * p[3] + (u.cw || 0) * p[4] + (u.cr || 0) * p[5]) / 1e6;
+  return ((u.i || 0) * p[2] + (u.o || 0) * p[3] + ((u.cw || 0) - 0.375 * (u.c5 || 0)) * p[4] + (u.cr || 0) * p[5]) / 1e6;
 }
 
 function modelLabel(model) {

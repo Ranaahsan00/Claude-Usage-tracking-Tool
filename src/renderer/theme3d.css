@@ -213,7 +213,7 @@ input, select, textarea { box-shadow: inset 0 2px 4px rgba(0, 0, 0, .12), 0 1px 
 .hk { font-size: 12px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; opacity: .85; }
 .ht { font-size: 28px; font-weight: 800; letter-spacing: -.02em; text-shadow: 0 1px 0 rgba(0, 0, 0, .18), 0 2px 0 rgba(0, 0, 0, .14), 0 4px 8px rgba(0, 0, 0, .3); }
 .hs { font-size: 13px; opacity: .9; }
-.emp-tiles.kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.emp-tiles.kpis { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
 @media (max-width: 900px) { .emp-tiles.kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .emp-tiles .kpi { min-height: 112px; padding-bottom: 14px; }
 .emp-tiles .kpi .v { font-size: 25px; }
@@ -286,3 +286,21 @@ details.alt label { margin-top: 10px; }
 }
 @keyframes pulse2 { 50% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 2px 0 -1px rgba(0, 0, 0, .5), 0 0 0 7px rgba(255, 138, 92, 0); } }
 #view-setup .app-frame { min-height: 0; margin-top: 48px; }
+
+/* ---- prompts, cloud use, own share, notice (1.7) ---- */
+.plist .pday { font-weight: 800; color: var(--muted); font-size: 12.5px; padding: 14px 4px 6px; }
+.pitem { display: grid; grid-template-columns: 96px minmax(0, 1fr) 190px; gap: 14px; padding: 11px 12px; border-top: 1px solid var(--rule); cursor: pointer; border-radius: 12px; }
+.pitem:hover { background: var(--card-2); }
+.ptime { color: var(--muted); font-size: 12.5px; padding-top: 2px; }
+.pmeta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pbody { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.pitem.open .pbody { display: block; -webkit-line-clamp: none; user-select: text; cursor: text; }
+.pcost { text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.ptext { max-width: 460px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pfull { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px 14px; margin-bottom: 8px; border-radius: 12px; background: var(--card-2); user-select: text; max-height: 320px; overflow: auto; }
+.pill.cloud { background: color-mix(in srgb, #5b3cc4 16%, var(--card)); color: color-mix(in srgb, #5b3cc4 80%, var(--ink)); }
+.myrow { padding: 10px 2px 14px; } .myrow + .myrow { border-top: 1px solid var(--rule); }
+.myhead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; } .myhead .small { margin-left: auto; }
+.myfoot { display: flex; justify-content: space-between; margin-top: 8px; font-size: 13px; color: var(--ink-2); }
+.nlist { margin: 6px 0 8px; padding-left: 20px; line-height: 1.6; }
+@media (max-width: 1100px) { .pitem { grid-template-columns: 84px minmax(0, 1fr); } .pcost { grid-column: 2; align-items: flex-start; flex-direction: row; flex-wrap: wrap; } }

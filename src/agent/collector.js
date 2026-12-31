@@ -1,11 +1,14 @@
 'use strict';
 // Reads Claude Code transcripts + Claude desktop metadata incrementally and
-// turns them into small upload records. Never reads or uploads prompt text.
+// turns them into small upload records. What the person typed is included (secrets
+// blanked, see redact.js) from the moment the admin switched that on (the employee's panel says so); Claude's answers never.
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const paths = require('./paths');
 const { costOf } = require('../shared/pricing');
+const { DesktopLog } = require('./desktoplog');
+const { promptText } = require('./redact');
 
 const CHUNK = 8 * 1024 * 1024;
 const RECENT_MAX = 8000;
@@ -14,17 +17,17 @@ const OAUTH_EVERY_MS = 60 * 1000;
 
 const STATE_V = 2;
 function newState() {
-  return { v: STATE_V, files: {}, tx: {}, dmeta: {}, dfiles: {}, sentSessions: {}, sentLimits: {}, recent: {}, stats: {}, hitsSeen: {}, acctOrg: {} };
+  return { v: STATE_V, files: {}, tx: {}, dmeta: {}, dfiles: {}, sentSessions: {}, sentLimits: {}, recent: {}, stats: {}, hitsSeen: {}, acctOrg: {}, acctLog: [], dlog: {}, spans: {} };
 }
 
 // v1 → v2: prompt times were not collected before. Re-read every transcript once
 // from the start, but only pick up prompts from the part that was already read.
 function migrate(state) {
   if (!state || typeof state !== 'object') return newState();
-  if (state.v === STATE_V) { state.acctOrg = state.acctOrg || {}; return state; }
+  if (state.v === STATE_V) { state.acctOrg = state.acctOrg || {}; state.acctLog = state.acctLog || []; state.dlog = state.dlog || {}; state.spans = state.spans || {}; return state; }
   if (state.v !== 1) return newState();
   for (const rec of Object.values(state.files || {})) { rec.replay = rec.off || 0; rec.off = 0; rec.mtime = 0; }
-  state.acctOrg = {};
+  state.acctOrg = {}; state.acctLog = []; state.dlog = {}; state.spans = {};
   state.v = STATE_V;
   return state;
 }
@@ -57,18 +60,20 @@ function dayKey(ts) {
 }
 
 function sumUsage(u) {
-  if (!u || typeof u !== 'object') return { i: 0, o: 0, cw: 0, cr: 0 };
+  if (!u || typeof u !== 'object') return { i: 0, o: 0, cw: 0, cr: 0, c5: 0 };
+  const m5 = (x) => (x && x.cache_creation && x.cache_creation.ephemeral_5m_input_tokens) || 0;   // cheaper 5-minute cache writes
   const top = {
-    i: u.input_tokens || 0, o: u.output_tokens || 0,
+    c5: m5(u), i: u.input_tokens || 0, o: u.output_tokens || 0,
     cw: u.cache_creation_input_tokens || 0, cr: u.cache_read_input_tokens || 0,
   };
   if (Array.isArray(u.iterations) && u.iterations.length) {
-    const it = { i: 0, o: 0, cw: 0, cr: 0 };
+    const it = { i: 0, o: 0, cw: 0, cr: 0, c5: 0 };
     for (const x of u.iterations) {
+      it.c5 += m5(x);
       it.i += x.input_tokens || 0; it.o += x.output_tokens || 0;
       it.cw += x.cache_creation_input_tokens || 0; it.cr += x.cache_read_input_tokens || 0;
     }
-    return { i: Math.max(top.i, it.i), o: Math.max(top.o, it.o), cw: Math.max(top.cw, it.cw), cr: Math.max(top.cr, it.cr) };
+    return { i: Math.max(top.i, it.i), o: Math.max(top.o, it.o), cw: Math.max(top.cw, it.cw), cr: Math.max(top.cr, it.cr), c5: Math.max(top.c5, it.c5) };
   }
   return top;
 }
@@ -115,15 +120,33 @@ class Collector {
     this.lastOauthError = null;
     this.roots = [];
     this.lastScan = null;
+    this.desktop = null;          // account signed in in the Claude desktop app
+    this.idleMs = 0;
+    this.web = null;              // claude.ai is in front in a browser right now
+    this.dlog = new DesktopLog(this.s.dlog);
   }
+
+  // remembers when the terminal's account changed, so older lines keep the account of their time
+  noteAccount() {
+    const u = this.account && this.account.uuid, l = this.s.acctLog;
+    if (u && (!l.length || l[l.length - 1].a !== u)) { l.push({ t: l.length ? Date.now() : 0, a: u }); if (l.length > 50) l.shift(); }
+  }
+  accountAt(ts) {
+    const t = Date.parse(ts), l = this.s.acctLog;
+    for (let i = l.length - 1; i >= 0; i--) if (l[i].t <= t) return l[i].a;
+    return (this.account && this.account.uuid) || null;
+  }
+  // whose usage is this: the desktop app knows the account of its sessions, the terminal uses its own sign-in
+  accountFor(sid, ts) { return (this.s.dmeta[sid] && this.s.dmeta[sid].a) || this.accountAt(ts); }
 
   // ---------------- account ----------------
   async readAccount() {
     const p = paths.claudeJsonPath();
     try {
       const st = await fsp.stat(p);
-      if (st.mtimeMs === this._acctMtime && this.account) return this.account;
-      const j = await readJson(p);
+      const j = st.mtimeMs === this._acctMtime && this.account && this._acctOk ? null : await readJson(p);
+      if (!j) throw null;                                  // unchanged (or being written right now)
+      this._acctOk = true;
       this._acctMtime = st.mtimeMs;
       const o = j && j.oauthAccount;
       this.account = o && o.accountUuid ? {
@@ -132,13 +155,18 @@ class Collector {
         tier: o.organizationRateLimitTier || o.userRateLimitTier || null, billing: o.billingType || null,
       } : null;
     } catch { /* no CLI config */ }
-    // desktop app might know the account even when ~/.claude.json is absent
-    if (!this.account) {
-      for (const r of this.roots) {
-        const c = await readJson(path.join(r, 'config.json'));
-        if (c && c.lastKnownAccountUuid) { this.account = { uuid: c.lastKnownAccountUuid, org: this.s.acctOrg[c.lastKnownAccountUuid] || null }; break; }
-      }
+    this.noteAccount();
+    this.desktop = null;
+    let newest = 0;
+    for (const r of this.roots) {
+      const f = path.join(r, 'config.json');
+      let m = 0; try { m = (await fsp.stat(f)).mtimeMs; } catch { continue; }
+      if (m <= newest) continue;
+      const c = await readJson(f);
+      if (c && c.lastKnownAccountUuid) { newest = m; this.desktop = { uuid: c.lastKnownAccountUuid, org: this.s.acctOrg[c.lastKnownAccountUuid] || c.lastActiveOrgUuid || null }; }
     }
+    // desktop app might know the account even when ~/.claude.json is absent
+    if (!this.account && this.desktop) this.account = { ...this.desktop };
     return this.account;
   }
 
@@ -248,8 +276,12 @@ class Collector {
       try { u = JSON.parse(line); } catch { return; }
       if (!u.timestamp || !u.uuid || !isHumanPrompt(u)) return;
       const sid = u.sessionId || fileSid;
-      const acct = (this.s.dmeta[sid] && this.s.dmeta[sid].a) || (this.s.tx[sid] && this.s.tx[sid].a) || (this.account && this.account.uuid) || null;
-      out.prompts.push({ id: u.uuid, a: acct, s: sid, t: u.timestamp, src: sourceOf(u.entrypoint) });
+      const acct = this.accountFor(sid, u.timestamp);
+      const rec = { id: u.uuid, a: acct, s: sid, t: u.timestamp, src: sourceOf(u.entrypoint) };
+      // text only from the moment the admin switched prompt text on
+      if (this.opts.textSince && Date.parse(u.timestamp) >= this.opts.textSince) rec.x = promptText(u);
+      out.prompts.push(rec);
+      this.used(acct, u.timestamp);
       return;
     }
     if (promptsOnly) return;
@@ -270,7 +302,7 @@ class Collector {
       return;
     }
 
-    const acct = (this.s.dmeta[sid] && this.s.dmeta[sid].a) || (this.account && this.account.uuid) || null;
+    const acct = this.accountFor(sid, j.timestamp);
 
     if (j.quotaLimits && j.quotaLimits.status === 'rejected' && j.uuid && !this.s.hitsSeen[j.uuid]) {
       this.s.hitsSeen[j.uuid] = 1;
@@ -293,7 +325,7 @@ class Collector {
     if (j.entrypoint) t.src = sourceOf(j.entrypoint);
     if (!t.first || j.timestamp < t.first) t.first = j.timestamp;
     if (!t.last || j.timestamp > t.last) { t.last = j.timestamp; t.m = m.model; }
-    if (!t.a) t.a = acct;
+    t.a = acct;
 
     const id = m.id || j.requestId || j.uuid;
     if (!id) return;
@@ -310,7 +342,40 @@ class Collector {
       r.cost += costOf(m.model, u) - (before ? costOf(m.model, before) : 0);
     }
     this.s.recent[id] = [u.i, u.o, u.cw, u.cr];
-    out.events.push({ id, a: t.a || acct, s: sid, m: m.model, t: j.timestamp, i: u.i, o: u.o, cw: u.cw, cr: u.cr, sc: !!j.isSidechain, src: t.src });
+    out.events.push({ id, a: acct, s: sid, m: m.model, t: j.timestamp, i: u.i, o: u.o, cw: u.cw, cr: u.cr, c5: u.c5 || undefined, sc: !!j.isSidechain, src: t.src });
+  }
+
+  used(a, ts) { const t = Date.parse(ts); if (a && t > (this._used ? this._used.t : 0)) this._used = { a, t }; }
+  // the Claude account this laptop is using now (the terminal and the desktop app can differ)
+  accountNow() {
+    const u = this._used && Date.now() - this._used.t < 7 * 864e5 ? this._used.a : (this.desktop || this.account || {}).uuid;
+    if (!u) return null;
+    const org = this.s.acctOrg[u] || (this.account && this.account.uuid === u && this.account.org) || (this.desktop && this.desktop.uuid === u && this.desktop.org) || null;
+    return { uuid: u, org };
+  }
+
+  // ---------------- cloud sessions ----------------
+  readCloud(out) {
+    const acctOf = (org) => Object.keys(this.s.acctOrg).find((a) => this.s.acctOrg[a] === org)
+      || (this.desktop && this.desktop.org === org ? this.desktop.uuid : this.account && this.account.org === org ? this.account.uuid : null);
+    const send = (sp) => {
+      const prev = this.s.spans[sp.id];
+      if (prev && (sp.open ? sp.to - prev < 60e3 : sp.to <= prev)) return;      // grows: once a minute is enough
+      this.s.spans[sp.id] = sp.to;
+      const a = acctOf(sp.org);
+      out.cloud.push({ id: sp.id, a, org: sp.org, s: sp.s, k: sp.k, f: String(sp.from), t: String(sp.to) });
+      if (sp.k === 'cloud') this.used(a, new Date(sp.to).toISOString());
+    };
+    try { for (const sp of this.dlog.scan(this.idleMs)) send(sp); } catch (e) { this.cloudError = String(e.message || e).slice(0, 200); }
+    // claude.ai/code or a chat in front in a browser: only THAT it was open, never what
+    const now = Date.now(), w = this.s.webSpan;
+    if (this.web && now - this.web < 45e3 && this.idleMs < 5 * 60e3) {
+      if (!w || now - w.to > 3 * 60e3) this.s.webSpan = { from: now, to: now }; else w.to = now;
+      const x = this.s.webSpan, d = this.desktop || this.account || {};
+      if (x.to - x.from >= 20e3) send({ id: 'web' + (this.opts.deviceKey || '') + x.from, s: null, org: d.org || null, k: 'web', from: x.from, to: x.to, open: true });
+    }
+    const keys = Object.keys(this.s.spans);
+    if (keys.length > 3000) for (const k of keys.slice(0, keys.length - 3000)) delete this.s.spans[k];
   }
 
   // ---------------- limits ----------------
@@ -427,11 +492,12 @@ class Collector {
   // One collection pass. Returns new records to upload.
   async tick() {
     this.roots = paths.desktopRoots();
-    const out = { events: [], sessions: [], hits: [], limits: [], prompts: [] };
+    const out = { events: [], sessions: [], hits: [], limits: [], prompts: [], cloud: [] };
     await this.readAccount();
     await this.readDesktopSessions();
     await this.scanTranscripts(out);
     this.buildSessions(out);
+    this.readCloud(out);
     await this.readLimits(out);
     this.trim();
     this.lastScan = Date.now();
@@ -442,6 +508,7 @@ class Collector {
     const today = dayKey(Date.now());
     return {
       account: this.account,
+      accountNow: this.accountNow(),
       roots: this.roots,
       projectsDir: paths.projectsDir(),
       files: Object.keys(this.s.files).length,

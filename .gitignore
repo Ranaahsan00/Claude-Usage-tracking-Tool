@@ -12,3 +12,5 @@ scripts/video/vo/
 mobile/build/
 build/mobile-release.jks
 build/mobile-release.pass
+build/update-key.pem
+build/updates/

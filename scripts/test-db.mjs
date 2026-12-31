@@ -155,6 +155,7 @@ ok(Number(acctFiltered.totals.requests) === 0, 'account filter isolates usage of
     const plan = (await db.query('select public._plan_breakdown() p')).rows[0].p;
     return Date.parse(plan.find((p) => p.org_uuid === ORG).week_start);
   };
+  await db.query(`insert into accounts (account_uuid, email, org_uuid) values ('acc-free-reset', 'free@reset.test', $1)`, [ORG]);
   await send(100, 40);
   const normal = await weekStart();
   ok(Math.abs(normal - (reset.getTime() - 7 * 24 * H)) < 60e3, 'normal week starts 7 days before the reset time');
