@@ -76,8 +76,8 @@ async function rpc(fn, body) {
     }
     return j;
   } catch (e) {
-    if (e.name === 'AbortError') throw new Error('Server did not answer in time — will retry');
-    if (!e.status) throw new Error('Cannot reach the server (no internet?) — will retry');
+    if (e.name === 'AbortError') throw Object.assign(new Error('Server did not answer in time — will retry'), { net: true });
+    if (!e.status) throw Object.assign(new Error('Cannot reach the server (no internet?) — will retry'), { net: true });
     throw e;
   } finally { clearTimeout(t); }
 }
@@ -194,13 +194,15 @@ async function tick() {
     writeJsonAtomic(statePath, collector.s);
     try {
       await upload();
-      status.last_error = null;
+      status.last_error = null; status.outside = null;
       await readUsage();
     } catch (e) {
       status.last_error = String(e.message || e).slice(0, 300);
+      status.outside = e.net ? 'net' : e.status >= 500 || e.status === 429 ? 'server' : null;   // not this program's fault
       if (e.status && /invalid or revoked device token/i.test(status.last_error)) status.revoked = true;
     }
   } catch (e) {
+    status.outside = null;
     status.last_error = 'scan: ' + String(e.message || e).slice(0, 300);
   } finally {
     running = false;

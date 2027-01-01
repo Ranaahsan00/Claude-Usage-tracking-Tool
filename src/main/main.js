@@ -128,7 +128,7 @@ async function startAgent() {
       if (proc !== agent) return;
       if (m && m.type === 'status') {
         agentStatus = m.status;
-        if (m.status.last_sync_at && Date.now() - STARTED > (DEV ? 5e3 : 90e3)) updater.markGood();
+        updater.health(m.status);
         updateTray();
         if (win && !win.isDestroyed()) win.webContents.send('agent-status', agentStatus);
       }
@@ -502,7 +502,7 @@ if (!app.requestSingleInstanceLock()) {
     watchConnectivity();
     watchPresence();
     updater.start({
-      policy: () => agentStatus && agentStatus.policy, isOwner: () => !!admin,
+      policy: () => agentStatus && agentStatus.policy, isOwner: () => !!admin, tracked: () => !!config.deviceToken,
       windowOpen: () => !!(win && !win.isDestroyed() && win.isVisible()),
       beforeRestart: () => { quitting = true; stopAgent(); if (tray) tray.destroy(); },
     });

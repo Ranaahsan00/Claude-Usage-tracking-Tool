@@ -14,8 +14,9 @@ const URL_BASE = (DEV && process.env.CUT_UPDATE_URL) || 'https://raw.githubuserc
 const EVERY = 30 * 60 * 1000;
 const cut = global.CUT || { shell: app.getVersion(), version: app.getVersion(), updates: path.join(app.getPath('userData'), 'updates') };
 const st = { version: cut.version, shell: cut.shell, latest: null, state: 'starting', checked_at: null, error: null };
-let hooks = { policy: () => null, isOwner: () => false, windowOpen: () => false, beforeRestart: () => {} };
+let hooks = { policy: () => null, isOwner: () => false, tracked: () => true, windowOpen: () => false, beforeRestart: () => {} };
 let ready = null, busy = false;
+const STARTED = Date.now(), SETTLED = DEV ? 5e3 : 90e3;
 
 const p = (f) => path.join(cut.updates, f);
 const read = (f) => { try { return JSON.parse(fs.readFileSync(p(f), 'utf8')); } catch { return null; } };
@@ -82,10 +83,19 @@ function start(h) {
     if (pol.blocked && pol.blocked === cut.version && cut.version !== cut.shell) {   // the owner took this version back
       const b = Object.assign({ bad: [] }, read('boot.json')); if (!b.bad.includes(cut.version)) b.bad.push(cut.version); write('boot.json', b); restart(); return;
     }
+    if (!hooks.tracked() && Date.now() - STARTED > SETTLED) markGood();               // nothing to upload here: running is enough
     if (st.latest && ['waiting', 'paused'].includes(st.state)) check();              // the owner may have released it
     if (ready && quiet()) installNow();
   }, DEV ? 2e3 : 60e3);
 }
-// called when the tracker has really been working for a while: this version is good
+// this version is good: forget the starts that boot.js counted
 function markGood() { const b = read('boot.json'); if (b && b.version === cut.version && b.tries) { b.tries = 0; write('boot.json', b); } }
-module.exports = { start, check, installNow, markGood, status: () => ({ ...st, downloaded: !!ready }) };
+// The worker's report after each round. Good: it uploaded. Also good when it read the
+// transcripts and only the outside world is in the way: the server has trouble or this
+// laptop was removed, or there is no internet at all (our own look for updates fails too).
+// Anything else may be this version's fault, so the start stays counted in boot.json.
+function health(s) {
+  if (Date.now() - STARTED < SETTLED || !s) return;
+  if (s.last_sync_at || (s.last_scan_at && (s.revoked || s.outside === 'server' || (s.outside === 'net' && st.error)))) markGood();
+}
+module.exports = { start, check, installNow, health, status: () => ({ ...st, downloaded: !!ready }) };
