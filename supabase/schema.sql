@@ -17,6 +17,35 @@
 --  again later (idempotent) when you update the app.
 -- =====================================================================
 
+-- ---------- wait for a quiet moment ------------------------------------
+-- Laptops upload all the time. Take every table of this app before changing anything:
+-- running uploads finish, new ones wait until this script is done (laptops keep their
+-- data and try again). If an upload is in the way, let go of everything and try again,
+-- so the two can never block each other.
+do $$
+declare t text; tries int := 0;
+begin
+  loop
+    begin
+      perform set_config('lock_timeout', '2s', true);
+      for t in select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+               where n.nspname = 'public' and c.relkind = 'r'
+                 and c.relname in ('admins', 'app_settings', 'device_requests', 'devices', 'accounts', 'usage_events', 'usage_agg', 'prompts',
+                                   'limit_hits', 'plan_limits', 'plan_limit_history', 'hidden_orgs', 'cloud_activity', 'plan_segments', 'plan_cache', 'sessions', 'model_prices')
+               order by array_position(array['devices', 'admins', 'app_settings', 'device_requests']::text[], c.relname::text) nulls last, c.relname
+      loop
+        execute format('lock table public.%I in access exclusive mode', t);
+      end loop;
+      exit;
+    exception when lock_not_available or deadlock_detected then
+      tries := tries + 1;
+      if tries >= 20 then raise exception 'The database is too busy right now. Nothing was changed - please run this again in a minute.'; end if;
+      perform pg_sleep(0.2 + random() * 0.5);
+    end;
+  end loop;
+  perform set_config('lock_timeout', '0', true);
+end $$;
+
 -- ---------- tables ----------------------------------------------------
 
 create table if not exists public.admins (
@@ -1389,7 +1418,10 @@ grant execute on function public.admin_set_join_open(boolean) to authenticated;
 --    insert into public.admins (user_id) select id from auth.users where email = 'owner@yourcompany.com';
 
 -- the dashboard may take a little longer than the 8 s default on a small free server
-do $$ begin execute 'alter role authenticated set statement_timeout = ''20s'''; exception when others then null; end $$;
+do $$ begin
+  execute 'alter role authenticated set statement_timeout = ''20s''';
+  execute 'alter role anon set statement_timeout = ''10s''';
+exception when others then null; end $$;
 notify pgrst, 'reload config';
 
 -- ---------- add everything up once, then work out the weekly split ---------
@@ -1401,4 +1433,8 @@ from public.usage_events group by 1, 2, 3, 4, 5;
 analyze public.usage_agg;
 delete from public.plan_segments;
 delete from public.plan_cache;
-select public._refresh_segments(100000) as segments_ready;
+create temp table if not exists _done (n int); delete from _done;
+insert into _done select public._refresh_segments(100000);
+-- the first answer is ready before the laptops come back, so they do not all work it out at once
+select public._plan_cached() is not null;
+select 'READY - ' || n || ' parts, ' || (select count(*) from public.usage_events) || ' responses kept' as result from _done;
