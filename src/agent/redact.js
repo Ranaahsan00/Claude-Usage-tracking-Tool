@@ -1,6 +1,7 @@
 'use strict';
 // Turns a transcript entry into the text the person typed, without machine-made
 // parts and with secrets blanked BEFORE anything leaves the laptop.
+const { cleanPrompt } = require('../shared/cleanprompt');
 const MAX = 4000;
 const SECRETS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
@@ -28,9 +29,7 @@ function promptText(j) {
   else if (Array.isArray(c)) for (const x of c) { if (x && x.type === 'text') t += (t ? '\n' : '') + (x.text || ''); else if (x && (x.type === 'image' || x.type === 'document')) img++; }
   const cmd = t.match(/<command-name>\s*([^<]+?)\s*<\/command-name>/);
   if (cmd) { const a = t.match(/<command-args>([\s\S]*?)<\/command-args>/); t = (cmd[1].startsWith('/') ? '' : '/') + cmd[1] + (a && a[1].trim() ? ' ' + a[1].trim() : ''); }
-  t = t.replace(/<(system-reminder|local-command-[a-z]+|ide_[a-z_]+|command-message)\b[^>]*>[\s\S]*?<\/\1>/g, '').replace(/<\/?pasted_content[^>]*>/g, '')
-    .replace(/\[Image: source: [^\]]*\]/g, '').replace(/\u0000/g, '').trim();
-  t = redact(t);
+  t = redact(cleanPrompt(t.replace(/\u0000/g, '')));
   if (img) t = (t ? t + '\n' : '') + (img > 1 ? `[${img} attachments]` : '[attachment]');
   return t.length > MAX ? t.slice(0, MAX) + ' …[' + (t.length - MAX) + ' more characters]' : t;
 }

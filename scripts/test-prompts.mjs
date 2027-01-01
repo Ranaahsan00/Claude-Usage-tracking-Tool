@@ -1,0 +1,23 @@
+// Checks that only the person's own words are kept from a prompt.
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const { promptText } = require('../src/agent/redact.js'); const { cleanPrompt } = require('../src/shared/cleanprompt.js');
+let bad = 0; const is = (got, want, what) => { const ok = got === want; if (!ok) bad++; console.log(ok ? 'PASS' : 'FAIL', what, ok ? '' : JSON.stringify(got)); };
+const view = '<artifact-view-context artifact="7c36">\n{"context":{"mode":"canvas","selected":[]}}\n(The JSON line above is live state - not typed by the user.)\n<artifact-content-authored-by-others/>\n</artifact-view-context>\n\n';
+const ask = 'please check why the app closes at the start';
+is(cleanPrompt(view + ask), ask, 'a note about the open design is removed');
+is(cleanPrompt(ask + '\n<system-reminder>\nx <b>y</b>\n</system-reminder>'), ask, 'a reminder after the text is removed');
+is(cleanPrompt('<system-reminder>a</system-reminder><new-kind-context v="1">b</new-kind-context>\n' + ask + '\n<other_thing-event>c</other_thing-event>'), ask, 'notes of a new kind are removed around the text');
+is(cleanPrompt('<pasted_content id="a1">\nerror 404\n</pasted_content id="a1">\nwhy?'), 'error 404\n\nwhy?', 'pasted text stays, its marks go');
+is(cleanPrompt('fix this\n<my-context a="1">hello</my-context>\nin my page'), 'fix this\n<my-context a="1">hello</my-context>\nin my page', 'pasted code inside a question stays');
+is(cleanPrompt('<div class="x">\n<s-page><s-button>Buy</s-button></s-page>\n</div> make it blue'), '<div class="x">\n<s-page><s-button>Buy</s-button></s-page>\n</div> make it blue', 'pasted HTML stays');
+is(cleanPrompt('if (a < b && c > d) return 1;'), 'if (a < b && c > d) return 1;', 'plain code stays');
+is(cleanPrompt('what does <system-reminder> mean?'), 'what does <system-reminder> mean?', 'a question about such a tag stays');
+is(cleanPrompt('<app-context> is undefined, why?'), '<app-context> is undefined, why?', 'a question starting with a tag stays');
+is(cleanPrompt(view.slice(0, 90) + ' …[900 more characters]'), '', 'a note cut off before its end leaves nothing');
+is(cleanPrompt(cleanPrompt(view + ask)), ask, 'cleaning twice changes nothing');
+is(promptText({ message: { content: [{ type: 'text', text: view + ask + '\n[Image: original 10x10, displayed at 5x5.]' }, { type: 'image' }] } }), ask + '\n[attachment]', 'the laptop saves the clean text');
+is(promptText({ message: { content: '<command-message>x</command-message><command-name>/model</command-name><command-args>opus</command-args>' } }), '/model opus', 'slash commands still read well');
+is(promptText({ message: { content: view + 'password: hunter2222' } }), 'password: [hidden]', 'secrets are still blanked');
+const t0 = Date.now(); cleanPrompt('<a-context>'.repeat(20000) + 'x'); cleanPrompt('<'.repeat(200000)); is(Date.now() - t0 < 1500, true, 'huge odd text is quick (' + (Date.now() - t0) + ' ms)');
+console.log(bad ? bad + ' FAILED' : 'ALL PASSED'); process.exit(bad ? 1 : 0);

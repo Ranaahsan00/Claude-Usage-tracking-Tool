@@ -482,6 +482,10 @@ function renderAccountsFilter() {
   sel.value = S.account;
 }
 
+// what the person typed, without the notes Claude's apps add around it
+function typed(x) { return x ? cleanPrompt(x) || '(no text typed)' : x; }
+function brief(x) { const t = x.replace(/\s+/g, ' '); return t.length > 180 ? t.slice(0, 180).trimEnd() + '…' : t; }
+
 // ---------------- overview ----------------
 const BUCKET_NAMES = {
   five_hour: 'Current 5-hour session', seven_day: 'Weekly · all models', seven_day_opus: 'Weekly · Opus',
@@ -1120,7 +1124,7 @@ async function openTimeline(s) {
     $('#m-close').onclick = closeModal; return;
   }
   const calls = (det.calls || []).map((c) => ({ ...c, ts: Date.parse(c.t), cost: Number(c.cost) || 0, tok: Number(c.i) + Number(c.o) + Number(c.cw) + Number(c.cr) }));
-  const plist = (det.prompts || []).map((p) => ({ t: Date.parse(p.t), x: p.x })).filter((p) => !isNaN(p.t));
+  const plist = (det.prompts || []).map((p) => ({ t: Date.parse(p.t), x: typed(p.x) })).filter((p) => !isNaN(p.t));
   const prompts = plist.map((p) => p.t);
   const turns = [];
   if (prompts.length) {
@@ -1163,7 +1167,7 @@ async function openTimeline(s) {
     }
     html += `<tr class="turn${t.off ? ' offrow' : ''}" data-t="${i}">
       <td class="mono">${esc(fmtTime(t.t, true))}</td>
-      <td class="ptext">${t.prompt ? (t.x ? esc(t.x.length > 220 ? t.x.slice(0, 220) + '…' : t.x) : '<span class="muted">Prompt (text not recorded)</span>') : '<span class="muted">' + (prompts.length ? 'Before first recorded prompt' : 'Activity') + '</span>'}${t.off ? ' ' + offPill : ''}</td>
+      <td class="ptext">${t.prompt ? (t.x ? esc(brief(t.x)) : '<span class="muted">Prompt (text not recorded)</span>') : '<span class="muted">' + (prompts.length ? 'Before first recorded prompt' : 'Activity') + '</span>'}${t.off ? ' ' + offPill : ''}</td>
       <td>${t.models.map(pill).join('') || '<span class="muted">no response</span>'}</td>
       <td class="num">${t.calls.length}</td>
       <td class="num">${t.calls.length ? esc(fmtDur(t.end - t.t)) : '—'}</td>
@@ -1222,7 +1226,7 @@ function renderPrompts() {
     const pl = (S.pm || []).find((x) => (x.accounts || []).includes(p.a));
     return `${h}<div class="pitem${open.has(p.id) ? ' open' : ''}" data-id="${esc(p.id)}"><div class="ptime mono">${esc(fmtTime(p.t, true))}</div>
       <div class="pmain"><div class="pmeta"><span class="sw" style="background:${(dm[p.d] || {}).color || '#999'}"></span><b>${esc(devName(dm, p.d))}</b><span class="muted small">${esc(p.project || '')} · ${esc(typeLabel(p.src, p.kind))}</span>${isOffTime(p.t) ? offPill : ''}</div>
-        <div class="pbody">${p.x ? esc(p.x) : '<span class="muted">text not recorded</span>'}</div></div>
+        <div class="pbody">${p.x ? esc(typed(p.x)) : '<span class="muted">text not recorded</span>'}</div></div>
       <div class="pcost">${(p.models || []).map(pill).join('')}<b>${esc(fmtLimit(p.cost, pl && pl.rate))}</b><span class="muted small">${Number(p.n || 0)} responses · ${esc(fmtTok(p.tok))}</span></div></div>`;
   }).join('') || '<div class="empty">No prompts in this range.</div>';
   $('#p-more').classList.toggle('hidden', !S.pr.more);

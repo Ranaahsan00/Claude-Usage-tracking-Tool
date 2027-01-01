@@ -1,12 +1,12 @@
 {
   "name": "claude-usage-tracker",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Tracks Claude Code / Claude desktop usage of every team laptop and shows who uses the shared plan.",
   "main": "src/boot.js",
   "scripts": {
     "start": "electron .",
     "dry-run": "node scripts/dry-run.js",
-    "test": "node scripts/test-db.mjs && node scripts/test-cloud.mjs",
+    "test": "node scripts/test-prompts.mjs && node scripts/test-db.mjs && node scripts/test-cloud.mjs",
     "mock-server": "node scripts/mock-supabase.mjs",
     "demo": "node scripts/serve-demo.js",
     "icons": "node scripts/make-icons.js",
