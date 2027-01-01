@@ -489,11 +489,16 @@ const BUCKET_NAMES = {
 };
 function bucketName(k) { return BUCKET_NAMES[k] || k.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()); }
 
+// Anthropic also sends limits under internal names. They are saved, but get no card:
+// nobody can tell what they are, and they look like a second account.
+const knownLimit = (k) => k in BUCKET_NAMES || /^(five_hour|seven_day)/.test(k);
+
 function latestLimits() {
   // per org+bucket keep the freshest reading across sources
   const best = {};
   for (const l of S.data.limits || []) {
     for (const [k, v] of Object.entries(l.buckets || {})) {
+      if (!knownLimit(k)) continue;
       const key = l.org_uuid + '|' + k;
       const t = Date.parse(l.captured_at);
       if (!best[key] || t > best[key].t) best[key] = { org: l.org_uuid, k, pct: Number(v.pct) || 0, resets_at: v.resets_at, t, source: l.source, email: l.email };
