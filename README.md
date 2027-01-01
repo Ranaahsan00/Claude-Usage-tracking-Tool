@@ -178,6 +178,16 @@ On Mac, Claude Code keeps its login in the Keychain, and this app doesn't read t
 
 ---
 
+## 4c. Phone app (Android, for the owner)
+
+`Claude-Usage-Admin-<version>.apk` is a native Android app (Kotlin) with the same admin dashboard: limits and the weekly split, sessions with their timelines, prompts, join requests (approve / reject), laptops and accounts, and settings (colours, office hours, prompt text, automatic updates). It notifies you about new join requests about every 15 minutes, also when it is closed.
+
+- Install: copy the APK to the phone, open it, allow "install unknown apps", then sign in with the owner email and password. The server is filled in from `build/team.json`.
+- The password is not stored; the sign-in is kept encrypted with the phone's keystore until you sign out.
+- Build: `node scripts/build-apk.mjs` (JDK 17, Android SDK, Gradle 9). The APK is signed with `build/mobile-release.jks`; keep a copy of it and `build/mobile-release.pass` — a new version installs over the old one only when it is signed with the same key.
+- The phone app does not update itself: install a new APK over the old one.
+- Test it without your real data: `node scripts/serve-mobile-test.mjs` starts a local test server with a made-up team (emulator address `http://10.0.2.2:54330`, owner@test.local / pw, key `eyJ-test-anon-key`).
+
 ## 5. Installing a new version (update)
 
 1. First, in **Supabase → SQL Editor**, paste the whole new [`supabase/schema.sql`](supabase/schema.sql) and click **Run**. Existing data stays safe. (The join-requests feature depends on this step.)

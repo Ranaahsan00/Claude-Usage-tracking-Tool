@@ -14,3 +14,8 @@ build/mobile-release.jks
 build/mobile-release.pass
 build/update-key.pem
 build/updates/
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
