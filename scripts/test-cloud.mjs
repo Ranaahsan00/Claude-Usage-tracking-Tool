@@ -31,7 +31,7 @@ const cum = { 1: 0, 2: 0 }, last = { 1: -1, 2: -1 };
 const add = (k, v) => (truth[k] = (truth[k] || 0) + v);
 let n = 0;
 for (let t = NOW - 12 * 24 * H; t < NOW - 60e3; t += 10 * 60e3) {
-  const hour = Math.floor(t / H) % 24, work = hour >= 4 && hour < 14, day = Math.floor(t / 864e5);
+  const vh = (t - NOW) / H + 24 * 1000 + 13, hour = Math.floor(vh) % 24, work = hour >= 4 && hour < 14, day = Math.floor(vh / 24);   // it is always 13:00 "now"
 
   for (const o of [1, 2]) {
     const prevWs = weekStart[o] - 7 * 24 * H;
@@ -41,7 +41,7 @@ for (let t = NOW - 12 * 24 * H; t < NOW - 60e3; t += 10 * 60e3) {
   if (work) {
     ev('A', 2 + 3 * rnd(), 1); if (hour % 2) ev('B', 1 + 2 * rnd(), 1);
     ev('Dora', 3 + 4 * rnd(), 2);
-    if (hour >= 9 && hour < 12 && day % 2 === Math.floor(NOW / 864e5) % 2) { const u = 6 + 5 * rnd(); cum[1] += u * RATE; add('Cloud', u * RATE); if (hour === 9 && Math.floor(t / 6e5) % 6 === 0) cloud.push({ id: 'c' + day, a: 'acc-1', org: 'org-1', s: 'session_' + day, k: 'cloud', f: new Date(t).toISOString(), t: new Date(t + 3 * H).toISOString() }); }
+    if (hour >= 9 && hour < 12 && day % 2 === 0) { const u = 6 + 5 * rnd(); cum[1] += u * RATE; add('Cloud', u * RATE); if (!cloud.some((c) => c.id === 'c' + day)) cloud.push({ id: 'c' + day, a: 'acc-1', org: 'org-1', s: 'session_' + day, k: 'cloud', f: new Date(t).toISOString(), t: new Date(t + 3 * H).toISOString() }); }
   }
   for (const o of [1, 2]) { const p = Math.floor(cum[o]); if (p !== last[o]) { last[o] = p; hist.push([o, p, t + 5 * 60e3]); } }
 }
