@@ -1,9 +1,9 @@
 'use strict';
 // Automatic updates, carefully:
 //  * only files signed with the owner's key are accepted (see shared/signed.js)
-//  * the owner's own computer gets a new version first; everybody else after a
-//    waiting time (24 h by default), unless the owner paused it or sent it to all
-//  * installed at a quiet moment, without admin rights; boot.js returns to the last
+//  * every laptop takes a new version right away (the owner can set a waiting time,
+//    pause it, or take a version back)
+//  * installed as soon as Claude is not in use there, without admin rights; boot.js returns to the last
 //    good version when a new one does not start properly
 const { app, net, powerMonitor } = require('electron');
 const fs = require('original-fs');
@@ -11,11 +11,11 @@ const path = require('path');
 const { DEV, newer, open, sha256 } = require('../shared/signed');
 
 const URL_BASE = (DEV && process.env.CUT_UPDATE_URL) || 'https://raw.githubusercontent.com/Ranaahsan00/Claude-Usage-tracking-Tool/updates/';
-const EVERY = 30 * 60 * 1000;
+const EVERY = 5 * 60 * 1000;
 const cut = global.CUT || { shell: app.getVersion(), version: app.getVersion(), updates: path.join(app.getPath('userData'), 'updates') };
 const st = { version: cut.version, shell: cut.shell, latest: null, state: 'starting', checked_at: null, error: null };
-let hooks = { policy: () => null, isOwner: () => false, tracked: () => true, windowOpen: () => false, beforeRestart: () => {} };
-let ready = null, busy = false;
+let hooks = { policy: () => null, isOwner: () => false, tracked: () => true, claudeAt: () => null, windowOpen: () => false, beforeRestart: () => {} };
+let ready = null, busy = false, readySince = 0;
 const STARTED = Date.now(), SETTLED = DEV ? 5e3 : 90e3;
 
 const p = (f) => path.join(cut.updates, f);
@@ -33,7 +33,7 @@ function allowed(m) {
   if (pol.blocked === m.version) return 'blocked';
   if (hooks.isOwner() || pol.approved === m.version) return 'yes';
   if (pol.paused) return 'paused';
-  return Date.now() >= Date.parse(m.published_at) + (Number(pol.hold_hours ?? 24)) * 3600e3 ? 'yes' : 'waiting';
+  return Date.now() >= Date.parse(m.published_at) + (Number(pol.hold_hours ?? 0)) * 3600e3 ? 'yes' : 'waiting';
 }
 async function check() {
   if (busy) return st;
@@ -58,7 +58,7 @@ async function check() {
           fs.mkdirSync(cut.updates, { recursive: true });
           fs.writeFileSync(p(m.file) + '.part', b); fs.renameSync(p(m.file) + '.part', p(m.file));
         }
-        ready = { version: m.version, signed };
+        ready = { version: m.version, signed }; readySince = Date.now();
       }
     }
   } catch (e) { st.error = String(e.message || e).slice(0, 160); if (st.state === 'starting') st.state = 'unknown'; } finally { busy = false; }
@@ -73,7 +73,20 @@ function installNow() {
   for (const f of fs.readdirSync(cut.updates)) if (f.endsWith('.asar') && f !== open(ready.signed).file && !f.includes(cut.version)) { try { fs.rmSync(p(f), { force: true }); } catch { /* in use */ } }
   restart(); return true;
 }
-function quiet() { if (DEV) return true; try { return !hooks.windowOpen() || powerMonitor.getSystemIdleTime() > 300; } catch { return true; } }
+// A quiet moment: nobody is looking at the tracker window and Claude has written
+// nothing for 3 minutes. The restart takes seconds and loses nothing (transcripts are
+// read again), this only keeps it out of the way. Whoever keeps Claude busy all day
+// gets it 6 hours after the download anyway.
+function isQuiet({ windowOpen, idleSec, claudeAt, readySince, now }) {
+  if (windowOpen && idleSec <= 300) return false;
+  if (!claudeAt || now - claudeAt > 3 * 60e3) return true;
+  return now - readySince > 6 * 3600e3;
+}
+function quiet() {
+  if (DEV) return true;
+  let idleSec = 0; try { idleSec = powerMonitor.getSystemIdleTime(); } catch { idleSec = 1e9; }
+  return isQuiet({ windowOpen: hooks.windowOpen(), idleSec, claudeAt: hooks.claudeAt(), readySince, now: Date.now() });
+}
 
 function start(h) {
   hooks = { ...hooks, ...h };
@@ -98,4 +111,4 @@ function health(s) {
   if (Date.now() - STARTED < SETTLED || !s) return;
   if (s.last_sync_at || (s.last_scan_at && (s.revoked || s.outside === 'server' || (s.outside === 'net' && st.error)))) markGood();
 }
-module.exports = { start, check, installNow, health, status: () => ({ ...st, downloaded: !!ready }) };
+module.exports = { start, check, installNow, health, isQuiet, status: () => ({ ...st, downloaded: !!ready }) };

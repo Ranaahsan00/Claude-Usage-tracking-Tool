@@ -334,8 +334,10 @@ function rangeBounds() {
     case 'planweek': {   // the server counts every account from its own reset
       const own = ((S.data && S.data.plan) || []).filter((p) => !S.account || (p.accounts || []).includes(S.account));
       const one = own.length === 1 ? own[0] : null;
-      return { from: new Date(Date.now() - 7 * 864e5), to: new Date(Date.now() + 60000), plan: true,
-        label: one && one.reset_known ? `Plan week: ${fmtDT(one.week_start)} → ${fmtDT(one.resets_at)}` : 'Plan week: every Claude account counted from its own last reset' };
+      return {
+        from: new Date(Date.now() - 7 * 864e5), to: new Date(Date.now() + 60000), plan: true,
+        label: one && one.reset_known ? `Plan week: ${fmtDT(one.week_start)} → ${fmtDT(one.resets_at)}` : 'Plan week: every Claude account counted from its own last reset'
+      };
     }
     default: return { from: today, to: tomorrow, label: 'Today' };
   }
@@ -404,6 +406,7 @@ async function refresh(force) {
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
     S.data = data; S.lastOk = Date.now(); S.lastErr = null;
+    noMoreWaiting(data);
     loadRequests();
     learnWeekAnchor(data);
     $('#range-label').textContent = rangeBounds().label;
@@ -532,8 +535,10 @@ function planModel() {
     for (const id of Object.keys(cloud)) if (!devs.some((d) => d.device_id === id) && cloud[id].pct >= 0.05) devs.push({ device_id: id, cost: 0, fable_cost: 0, requests: 0, tokens: 0, last_ts: null, local: 0, cl: cloud[id] });
     for (const d of devs) d.ofLimit = d.local + (d.cl ? d.cl.pct : 0);
     const now = p.now == null ? null : Number(p.now);
-    return { ...p, cap: p.captured_at ? Date.parse(p.captured_at) : null, inWeek: !!p.in_week, wTot: Number(p.weight_total) || 0, rate: p.rate == null ? null : Number(p.rate),
-      now, est: now != null && !p.fresh && (!p.in_week || Math.abs(now - Number(p.pct)) > 0.05), devs, untracked: Number(p.untracked) || 0, server: true };
+    return {
+      ...p, cap: p.captured_at ? Date.parse(p.captured_at) : null, inWeek: !!p.in_week, wTot: Number(p.weight_total) || 0, rate: p.rate == null ? null : Number(p.rate),
+      now, est: now != null && !p.fresh && (!p.in_week || Math.abs(now - Number(p.pct)) > 0.05), devs, untracked: Number(p.untracked) || 0, server: true
+    };
   });
   const am = accountMap();
   const tierOf = (p) => { for (const a of p.accounts || []) if (am[a] && am[a].plan_tier) return am[a].plan_tier; return ''; };
@@ -632,11 +637,11 @@ function renderCal() {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   el.innerHTML = `<div class="cal-y">${years.map((y) => `<button data-y="${y}" class="${y === S.calYear ? 'on' : ''}">${y}</button>`).join('')}</div>
     <div class="cal-m">${months.map((m, i) => {
-      const first = isoDay(new Date(S.calYear, i, 1)), last = isoDay(new Date(S.calYear, i + 1, 0));
-      const on = S.range === 'custom' && f === first && t === last;
-      const future = new Date(S.calYear, i, 1) > now;
-      return `<button data-m="${i}" class="${on ? 'on' : ''}" ${future ? 'disabled' : ''}>${m}</button>`;
-    }).join('')}</div>`;
+    const first = isoDay(new Date(S.calYear, i, 1)), last = isoDay(new Date(S.calYear, i + 1, 0));
+    const on = S.range === 'custom' && f === first && t === last;
+    const future = new Date(S.calYear, i, 1) > now;
+    return `<button data-m="${i}" class="${on ? 'on' : ''}" ${future ? 'disabled' : ''}>${m}</button>`;
+  }).join('')}</div>`;
 }
 document.addEventListener('click', (e) => {
   const y = e.target.closest('#cal [data-y]');
@@ -1206,8 +1211,10 @@ async function loadPrompts(reset, older) {
   if (reset) { S.pr.rows = []; S.pr.more = false; $('#prompts').innerHTML = '<div class="empty">Loading…</div>'; }
   if (!older && !reset && S.pr.rows.length > 100) return;        // reading older pages: do not jump back
   try {
-    const r = await bridge.prompts({ from: b.from.toISOString(), to: b.to.toISOString(), device: $('#p-device').value || null, account: S.account || null,
-      q: $('#p-q').value.trim(), before: older && S.pr.rows.length ? S.pr.rows[S.pr.rows.length - 1].t : null, limit: 100 });
+    const r = await bridge.prompts({
+      from: b.from.toISOString(), to: b.to.toISOString(), device: $('#p-device').value || null, account: S.account || null,
+      q: $('#p-q').value.trim(), before: older && S.pr.rows.length ? S.pr.rows[S.pr.rows.length - 1].t : null, limit: 100
+    });
     if (seq !== S.pr.seq) return;
     S.pr.rows = older ? S.pr.rows.concat(r.prompts) : r.prompts;
     S.pr.more = r.prompts.length === 100;
@@ -1404,7 +1411,6 @@ function localStatusHtml(st) {
       <div class="card"><div class="card-h"><h2>Last 14 days</h2><span class="muted small">responses per day · bar height = how heavy the usage was</span></div><div class="cols">${cols}</div></div>
       <div class="card"><div class="card-h"><h2>Today by model</h2></div><div class="mlist">${models}</div></div>
     </div>
-    ${noticeHtml(a.policy)}
     <div class="card"><div class="card-h"><h2>Details</h2></div><div class="kv">
       <div>Employee</div><div><b>${esc(st.deviceName || '—')}</b></div>
       <div>Claude Code transcripts</div><div>${a.files} file(s), ${a.sessions} session(s)</div>
@@ -1431,17 +1437,6 @@ function myUsageHtml(u) {
       <div class="myfoot"><span><b>≈ ${esc(fmtSmall(mine))}</b> you${Number(x.cloud) >= 0.05 ? ` (cloud sessions ≈ ${esc(fmtSmall(x.cloud))})` : ''}</span><span>${esc(fmtPct(Math.max(0, now - mine)))} others</span><span>${esc(fmtPct(Math.max(0, 100 - now)))} left</span></div></div>`;
   }).join('')}</div>`;
 }
-const seesText = (pol) => !!(pol && pol.prompt_text);
-function noticeList(pol) {
-  return `<ul class="nlist">${seesText(pol) ? '<li><b>The prompts you type in Claude Code</b> on this computer, with their time. Passwords, keys and card numbers are blanked first, but please do not paste them.</li>' : ''}
-    <li>Models, token counts, project folder names and your share of the weekly limit.</li>
-    <li><b>When a cloud session was open</b> in the Claude app, or claude.ai was in front in a browser${isMac() || (S.st && S.st.platform === 'linux') ? ' (browser: Windows only)' : ''}: only the time, never what was in it.</li></ul>
-    <p class="muted small">Not collected: Claude's answers, your files, chats in the Chat tab, other websites, screenshots, or keystrokes.</p>`;
-}
-function noticeHtml(pol) {
-  const at = seesText(pol) && pol.prompt_since;
-  return `<div class="card"><div class="card-h"><h2>What your admin can see</h2>${at ? `<span class="muted small">prompt text since ${esc(fmtDT(at))}</span>` : ''}</div>${noticeList(pol)}</div>`;
-}
 function renderLocal() {
   if (!S.st) return;
   const html = localStatusHtml(S.st);
@@ -1464,6 +1459,14 @@ function renderLocal() {
 }
 
 // ---------------- automatic updates ----------------
+// Laptops used to wait 24 hours for a new version. Once, on the owner's computer,
+// that old default becomes "right away"; a waiting time the owner picks stays.
+function noMoreWaiting(d) {
+  const pol = d && d.settings && d.settings.update_policy;
+  if (S.holdFixed || !S.st || !S.st.admin || !pol || pol.hold_set || Number(pol.hold_hours) !== 24) return;
+  S.holdFixed = true;
+  bridge.setSetting('update_policy', { ...pol, hold_hours: 0, hold_set: true }).catch(() => { S.holdFixed = false; });
+}
 function updateHtml() {
   const u = S.st.update || {}, pol = ((S.data && S.data.settings) || {}).update_policy || {}, devs = ((S.data && S.data.devices) || []).filter((x) => !x.revoked_at);
   const have = devs.filter((x) => x.agent_version === (u.latest || S.st.version)).length;
@@ -1476,7 +1479,8 @@ function updateHtml() {
       ${fresh ? '<button class="btn sm primary" id="up-all">Send to everyone now</button>' : ''}
       ${u.latest && u.version === u.latest && u.version !== u.shell && pol.blocked !== u.latest ? '<button class="btn sm danger" id="up-back">Take this version back</button>' : ''}
       <label class="inline small"><input type="checkbox" id="up-pause" ${pol.paused ? 'checked' : ''}/> pause for employees</label></div>
-    <div class="muted small">Your computer gets a new version first. Everyone else gets it by itself ${Number(pol.hold_hours ?? 24)} hours later, at a quiet moment.</div>`;
+    <div class="muted small" style="margin-top:6px">Employees get a new version <select id="up-hold">${[[0, 'right away'], [1, '1 hour later'], [24, '24 hours later']].map(([h, l]) => `<option value="${h}" ${Number(pol.hold_hours ?? 0) === h ? 'selected' : ''}>${l}</option>`).join('')}</select>,
+      installed as soon as Claude is not in use on their laptop. Laptops look every 5 minutes.</div>`;
 }
 function wireUpdates() {
   const pol = () => ({ ...(((S.data && S.data.settings) || {}).update_policy || {}) });
@@ -1486,6 +1490,7 @@ function wireUpdates() {
   on('#up-here', () => bridge.installUpdate().catch((e) => toast(e.message)));
   on('#up-all', async () => { if (await confirmBox(`Send version <b>${esc(S.st.update.latest)}</b> to every laptop now, without the waiting time?`, 'Send to everyone')) save({ ...pol(), approved: S.st.update.latest, paused: false }, 'Laptops update within half an hour'); });
   on('#up-back', async () => { if (await confirmBox(`Take version <b>${esc(S.st.update.latest)}</b> back? Every laptop returns to its installed version.`, 'Take back', true)) save({ ...pol(), blocked: S.st.update.latest, approved: null }, 'Laptops go back within a few minutes'); });
+  $('#up-hold').onchange = (e) => save({ ...pol(), hold_hours: Number(e.target.value), hold_set: true }, 'Saved');
   $('#up-pause').onchange = (e) => save({ ...pol(), paused: e.target.checked }, e.target.checked ? 'Updates are paused for employees' : 'Updates are on');
 }
 
@@ -1520,7 +1525,8 @@ function renderSettings() {
       $('#pt-copy').onclick = async () => { await bridge.copy(msg); toast('Message copied'); };
       if (!(await go)) { e.target.checked = false; return; }
     }
-    try { await bridge.setSetting('prompt_text', e.target.checked); toast(e.target.checked ? 'Prompt text is saved' : 'Prompt text is no longer saved'); refresh(true); } catch (err) { e.target.checked = !e.target.checked; toast(err.message); } };
+    try { await bridge.setSetting('prompt_text', e.target.checked); toast(e.target.checked ? 'Prompt text is saved' : 'Prompt text is no longer saved'); refresh(true); } catch (err) { e.target.checked = !e.target.checked; toast(err.message); }
+  };
   wireUpdates();
   $('#st-theme').onclick = (e) => { const b = e.target.closest('[data-pal]'); if (!b) return; S.theme = b.dataset.pal; localSet('palette', S.theme); applyTheme(); renderSettings(); };
   const saveWork = () => {
@@ -1534,3 +1540,5 @@ function renderSettings() {
 }
 
 boot().catch((e) => { document.body.innerHTML = `<pre class="err" style="padding:20px">${esc(e.stack || e)}</pre>`; });
+
+

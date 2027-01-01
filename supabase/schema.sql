@@ -262,7 +262,7 @@ create table if not exists public.app_settings (
 alter table public.app_settings enable row level security;
 insert into public.app_settings (key, value) values
   ('prompt_text', 'false'::jsonb),          -- the owner turns it on in Settings after telling the team
-  ('update_policy', '{"paused": false, "hold_hours": 24}'::jsonb)
+  ('update_policy', '{"paused": false, "hold_hours": 0, "hold_set": true}'::jsonb)
 on conflict (key) do nothing;
 
 -- ---------- lock everything down -------------------------------------

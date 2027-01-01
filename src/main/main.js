@@ -503,6 +503,7 @@ if (!app.requestSingleInstanceLock()) {
     watchPresence();
     updater.start({
       policy: () => agentStatus && agentStatus.policy, isOwner: () => !!admin, tracked: () => !!config.deviceToken,
+      claudeAt: () => agentStatus && agentStatus.claude_at,
       windowOpen: () => !!(win && !win.isDestroyed() && win.isVisible()),
       beforeRestart: () => { quitting = true; stopAgent(); if (tray) tray.destroy(); },
     });

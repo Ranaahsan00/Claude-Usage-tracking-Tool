@@ -98,7 +98,7 @@
       ],
       limit_hits: [{ id: 'h1', device_id: 'dev-2', ts: new Date(now - 6.5 * 864e5).toISOString(), limit_type: 'seven_day', resets_at: new Date(now - 4.4 * 864e5).toISOString(), session_id: 's2' }],
       limit_history: [],
-      settings: { prompt_text: true, update_policy: { paused: false, hold_hours: 24 } },
+      settings: { prompt_text: true, update_policy: { paused: false, hold_hours: 0, hold_set: true } },
     };
   }
   // the split the way the database sends it (1.7)

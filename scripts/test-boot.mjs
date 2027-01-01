@@ -8,6 +8,12 @@ const T = fs.mkdtempSync(path.join(os.tmpdir(), 'cut-boot-')), sleep = (ms) => n
 let failed = 0; const ok = (c, m) => { console.log((c ? '  PASS ' : '  FAIL ') + m); if (!c) failed++; };
 const pack = async (v) => { const d = path.join(T, 'src-' + v); for (const f of ['src', 'build/icon.png', 'build/tray.png', 'build/trayTemplate.png', 'node_modules/chart.js/dist/chart.umd.min.js', 'package.json']) fs.cpSync(path.join(ROOT, f), path.join(d, f), { recursive: true });
   const p = JSON.parse(fs.readFileSync(path.join(d, 'package.json'))); p.version = v; fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify(p)); const o = path.join(T, v + '.asar'); await asar.createPackage(d, o); return o; };
+// when is a quiet moment to install?
+{ const src = fs.readFileSync(path.join(ROOT, 'src/main/updater.js'), 'utf8'); const isQuiet = new Function(src.slice(src.indexOf('function isQuiet'), src.indexOf('function quiet()')) + 'return isQuiet;')();
+  const now = Date.now(), m = 60e3, q = (o) => isQuiet({ windowOpen: false, idleSec: 0, claudeAt: null, readySince: now, now, ...o });
+  ok(q({}), 'quiet: window closed, Claude not used'); ok(!q({ claudeAt: now - m }), 'not while Claude wrote a minute ago'); ok(q({ claudeAt: now - 4 * m }), 'quiet again 3 minutes after Claude stopped');
+  ok(!q({ windowOpen: true, idleSec: 20 }), 'not while somebody looks at the window'); ok(q({ windowOpen: true, idleSec: 400 }), 'an open window nobody touched for 5 minutes is fine');
+  ok(q({ claudeAt: now - m, readySince: now - 7 * 3600e3 }), 'Claude busy all day: installed after 6 hours anyway'); }
 const [A, B] = await Promise.all([pack('1.7.0'), pack('9.0.1')]);
 const upd = path.join(T, 'upd'); sign(B, upd); const signed = JSON.parse(fs.readFileSync(path.join(upd, 'latest.json')));
 fs.writeFileSync(path.join(T, 'hide.js'), "const{BrowserWindow}=require('electron');BrowserWindow.prototype.show=function(){};BrowserWindow.prototype.focus=function(){};");

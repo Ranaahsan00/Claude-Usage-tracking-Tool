@@ -517,6 +517,7 @@ class Collector {
       stats: this.s.stats,
       oauthError: this.lastOauthError,
       oauthState: this.oauthState,
+      claudeAt: Object.values(this.s.files).reduce((a, r) => Math.max(a, r.mtime || 0), 0) || null,
     };
   }
 }

@@ -24,8 +24,6 @@ A desktop app that runs on every laptop in your team and shows **who is using yo
 
 **Claude's answers, chat names, files and other websites are never uploaded.** Sent are: the model, the project folder name, times, token counts, and, only if you turn it on, what people type in Claude Code.
 
-**Prompt text.** Tell your team before you turn it on; the switch shows a message you can send them. Text is saved from that moment on, not from before. Passwords, API keys and card numbers are blanked on the laptop before anything is sent (this catches the usual formats, not every secret). Each employee's panel has a "What your admin can see" card. Check the rules on employee monitoring in your country.
-
 **Cloud sessions.** They run on Anthropic's servers: no tokens and no text are available to anyone but Anthropic. The Claude desktop app does note in its own log which session is in front, so the tracker knows who had a cloud session open. When an account's % rises by more than the tracked work explains, the difference goes to whoever had one open at that time, marked **cloud ≈**. With two people at the same time it is split by how long each had it open, so treat it as a strong hint, not as proof. A cloud session on a phone or a private computer stays "Not tracked".
 
 **What is "Limit used"?** The plan is fixed-price, so the dashboard shows no dollar amounts. Each response is weighted by its model (Fable is roughly 2× heavier than Opus, so an hour of Fable uses the limit about twice as fast) and shown as a **% of one weekly limit**. This weighting reflects how much of the limit was used far better than raw tokens. You can switch the dashboard between "Limit used" and "Tokens". The weights come from the `model_prices` table in Supabase.
@@ -50,7 +48,7 @@ A desktop app that runs on every laptop in your team and shows **who is using yo
 
 ## 3. Installing the app
 
-Installer: `dist\Claude Usage Tracker Setup 1.7.0.exe` (section 7 explains how to build it).
+Installer: `dist\Claude Usage Tracker Setup 1.7.4.exe` (section 7 explains how to build it).
 
 - The installer installs **for the whole computer** (Program Files), so it asks **once for an admin password / UAC "Yes"**. Do this step yourself.
 - Publisher: **Wixpa Products** (this name appears in the installer properties, in "Apps & features" and inside the app).
@@ -140,11 +138,11 @@ These files are created in `dist\`:
 
 | File | For |
 |---|---|
-| `Claude Usage Tracker Setup 1.7.0.exe` | Windows 10/11 |
-| `Claude-Usage-Tracker-1.7.0-mac-arm64.zip` | Mac with Apple Silicon (M1, M2, M3, M4…) |
-| `Claude-Usage-Tracker-1.7.0-mac-x64.zip` | Mac with Intel |
-| `claude-usage-tracker_1.7.0_amd64.deb` | Ubuntu, Debian, Linux Mint, Pop!_OS, Zorin… |
-| `claude-usage-tracker-1.7.0-linux-x64.tar.gz` | Other Linux (Fedora, Arch, openSUSE…) |
+| `Claude Usage Tracker Setup 1.7.4.exe` | Windows 10/11 |
+| `Claude-Usage-Tracker-1.7.4-mac-arm64.zip` | Mac with Apple Silicon (M1, M2, M3, M4…) |
+| `Claude-Usage-Tracker-1.7.4-mac-x64.zip` | Mac with Intel |
+| `claude-usage-tracker_1.7.4_amd64.deb` | Ubuntu, Debian, Linux Mint, Pop!_OS, Zorin… |
+| `claude-usage-tracker-1.7.4-linux-x64.tar.gz` | Other Linux (Fedora, Arch, openSUSE…) |
 
 ### Mac (macOS 13 Ventura and newer: 14 Sonoma, 15 Sequoia, 26 Tahoe)
 To pick the right zip: **Apple menu → About This Mac**. "Chip: Apple M…" means `arm64`; "Processor: Intel" means `x64`.
@@ -166,12 +164,12 @@ On Mac, Claude Code keeps its login in the Keychain, and this app doesn't read t
 ### Linux
 - **Ubuntu / Debian:** double-click the `.deb` (installs through Software Center), or in a terminal:
   ```bash
-  sudo apt install ./claude-usage-tracker_1.7.0_amd64.deb
+  sudo apt install ./claude-usage-tracker_1.7.4_amd64.deb
   ```
 - **Other distributions:**
   ```bash
-  tar xzf claude-usage-tracker-1.7.0-linux-x64.tar.gz
-  cd claude-usage-tracker-1.7.0-linux-x64
+  tar xzf claude-usage-tracker-1.7.4-linux-x64.tar.gz
+  cd claude-usage-tracker-1.7.4-linux-x64
   sudo ./install.sh
   ```
 - After install, "Claude Usage Tracker" appears in the app menu. It starts by itself at every user's login (`/etc/xdg/autostart`), and if it gets closed, a systemd timer restarts it within 2 minutes.
@@ -192,7 +190,7 @@ On Mac, Claude Code keeps its login in the Keychain, and this app doesn't read t
 
 1.7 has to be installed by hand one last time. After that, new versions arrive by themselves, without an admin password:
 
-- Your own computer (where the admin is signed in) takes a new version first. Everybody else gets it 24 hours later, when nobody is using the window. In **Settings → Automatic updates** you can send it to everyone at once, pause it, or take a version back.
+- Laptops look for a new version every 5 minutes and install it as soon as Claude has not been used there for 3 minutes (after 6 hours at the latest). The restart takes a few seconds and loses nothing. In **Settings → Automatic updates** you can set a waiting time for employees, pause it, or take a version back.
 - Only files signed with your key (`build/update-key.pem`) are accepted. A version that fails to start three times is dropped and the laptop returns to the last good one.
 - To send one: raise `version` in `package.json`, then `npm test`, `npm run dist`, `node scripts/publish-update.mjs "what is new" --push`. Files go to the `updates` branch of this repository, which must stay public.
 - **Back up `build/update-key.pem` and never share it.** Without it you cannot send updates; anyone who has it could. It is not in git.

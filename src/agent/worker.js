@@ -101,7 +101,7 @@ function summaryStatus() {
     stats: s.stats || {},
     oauth_error: s.oauthError || null,
     oauth: s.oauthState || null,
-    usage, usage_at: usageAt || null, policy,
+    usage, usage_at: usageAt || null, policy, claude_at: s.claudeAt || null,
   };
 }
 
