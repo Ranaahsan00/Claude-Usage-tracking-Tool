@@ -44,6 +44,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     git('init', '-q', '-b', 'updates'); git('config', 'core.autocrlf', 'false'); git('add', '.'); git('commit', '-q', '-m', 'Update ' + m.version);
     git('push', '-q', '--force', url, 'updates');     // only this generated branch: keeps the newest files, no history
     fs.rmSync(tmp, { recursive: true, force: true });
-    console.log('sent. Laptops look every 30 minutes.');
+    console.log('sent. Laptops look every 5 minutes.');
   } else console.log('Not sent yet. Add --push to send it.');
 }
